@@ -4727,6 +4727,20 @@ const DRAFT_ABSENT_GRACE_MS = 15000;
 const DRAFT_ABSENT_CHECK_MS = 4000;
 const draftPresenceSeen = {}; // pin -> { value, seenAt } (local clock)
 let absentAutopickRunning = false;
+// Absent-check safety: this browser only judges another owner absent from presence
+// data it read moments ago, while it has been running normally the whole time.
+// If this tab was paused/backgrounded, the computer slept, or the database was slow,
+// "I haven't seen a heartbeat" says nothing about the owner, so the 15-second
+// watch starts over for everyone instead.
+const DRAFT_PRESENCE_MAX_AGE_MS = 4000;  // presence read older than this = too old to judge
+const DRAFT_PRESENCE_GAP_MS = 9000;      // longer than this between reads = we were paused
+let draftPresenceRefreshedAt = 0;        // local time of the last successful presence read
+let draftPresenceResetPending = false;   // set by visibility/resume events
+
+function restartDraftAbsentWatch() {
+  const now = Date.now();
+  Object.keys(draftPresenceSeen).forEach(pin => { draftPresenceSeen[pin].seenAt = now; });
+}
 let lastDraftBoardSig = '';
 
 function isInDraftRoom() {
@@ -4751,6 +4765,13 @@ async function refreshDraftPresence() {
     .like('key', 'draft_present_%');
   if (error) throw error;
   const now = Date.now();
+  // Paused, backgrounded, slept or slow since our last read: restart everyone's
+  // 15-second watch rather than blame the owners for our own gap.
+  if (draftPresenceResetPending || (draftPresenceRefreshedAt && now - draftPresenceRefreshedAt > DRAFT_PRESENCE_GAP_MS)) {
+    draftPresenceResetPending = false;
+    restartDraftAbsentWatch();
+  }
+  draftPresenceRefreshedAt = now;
   const byPin = {};
   (rows || []).forEach(r => { byPin[String(r.key).slice('draft_present_'.length)] = r.value || ''; });
   // Track every team (even ones with no row yet) so "never showed up" also ages out
@@ -4770,6 +4791,9 @@ function isDraftOwnerPresent(pin) {
     draftPresenceSeen[pin] = { value: '', seenAt: Date.now() };
     return true;
   }
+  // Our presence data is old (tab froze or a query stalled after the read):
+  // we can't tell, so treat the owner as present and look again next check.
+  if (!draftPresenceRefreshedAt || Date.now() - draftPresenceRefreshedAt > DRAFT_PRESENCE_MAX_AGE_MS) return true;
   return Date.now() - seen.seenAt < DRAFT_ABSENT_GRACE_MS;
 }
 
@@ -4789,17 +4813,22 @@ async function tryAbsentAutopicks() {
     if (sig !== lastDraftBoardSig) { const first = !lastDraftBoardSig; lastDraftBoardSig = sig; if (!first && isInDraftRoom()) renderDraft(); }
     const active = (drafts || []).filter(d => d.status === 'active').map(d => d.division);
     if (!active.length) return;
-    await refreshDraftPresence();
     for (const div of active) {
       // Keep going through consecutive absent owners; stop at a present one
       for (let guard = 0; guard < 500; guard++) {
         const { draft } = await loadDraftState(div);
         if (!draft || draft.status !== 'active') break;
-        const pin = getSnakePin(draft.order_pins || [], draft.current_pick || 0);
+        const pickIndex = draft.current_pick || 0;
+        const pin = getSnakePin(draft.order_pins || [], pickIndex);
         if (!pin) break;
+        // Fresh presence read for THIS decision (never a snapshot from earlier in the loop)
+        await refreshDraftPresence();
         if (isDraftOwnerPresent(pin)) break; // owner is in the room — wait for them
-        const ok = await tryAutopick(div, 'absent');
-        if (!ok) break; // someone else got there first, or nothing to pick
+        // Autopick exactly the pick we judged. If another browser already made it and
+        // the board moved to the next owner, the server refuses (stale_pick) instead of
+        // picking for that next owner, who we never checked.
+        const ok = await tryAutopick(div, 'absent', pickIndex, pin);
+        if (!ok) break; // someone else got there first, owner came back, or nothing to pick
       }
     }
   } catch (e) {
@@ -5097,6 +5126,7 @@ function draftPickErrorMessage(res, division) {
       if (res.status === 'complete') return 'This draft is already complete.';
       if (res.status === 'paused') return 'The draft is paused. Wait for the commissioner to resume it.';
       return 'The draft is not running right now.';
+    case 'owner_present': return 'That owner is in the draft room, so no autopick was made for him.';
     case 'stale_pick': return 'That pick was already made — the board has moved on. Refreshed.';
     case 'not_your_turn': return 'It\u2019s not your turn \u2014 you can only pick for your own team. The board has been refreshed.';
     case 'already_taken':
@@ -5178,13 +5208,16 @@ async function makeDraftPick(division, wrestler, isAuto = false, expectedPick = 
   return true;
 }
 
-async function tryAutopick(division, reason = 'absent') {
+async function tryAutopick(division, reason = 'absent', expectedPick = null, expectedPin = null) {
   if (isReadOnlyViewer()) return false;
-  const { draft } = await loadDraftState(division);
-  if (!draft || draft.status !== 'active') return false;
-  const order = draft.order_pins || [];
-  const pickIndex = draft.current_pick || 0;
-  const pin = getSnakePin(order, pickIndex);
+  let pickIndex = expectedPick;
+  let pin = expectedPin;
+  if (pickIndex === null || pickIndex === undefined || !pin) {
+    const { draft } = await loadDraftState(division);
+    if (!draft || draft.status !== 'active') return false;
+    pickIndex = draft.current_pick || 0;
+    pin = getSnakePin(draft.order_pins || [], pickIndex);
+  }
   if (!pin) return false;
   if (reason === 'absent') console.log('Owner absent from draft room — autopicking for', data.users[pin]?.name || pin);
   // The server picks: owner's ranked autopick list first, then best available by
@@ -6022,8 +6055,13 @@ setInterval(() => {
 
 // Refresh when tab becomes visible again
 document.addEventListener('visibilitychange', () => {
+  // Back from the background: our presence data is stale, restart the absent watch
+  draftPresenceResetPending = true;
   if (!document.hidden && currentUser) softRefresh(false);
 });
+// Tab restored from back/forward cache, or resumed after the browser froze it
+window.addEventListener('pageshow', () => { draftPresenceResetPending = true; });
+document.addEventListener('resume', () => { draftPresenceResetPending = true; });
 
 
 

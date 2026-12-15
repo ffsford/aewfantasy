@@ -4646,18 +4646,21 @@ function targetBtnHtml(w) {
   return `<button type="button" class="draft-target-btn ${targetBtnClass(on)}" data-name="${String(w).replace(/"/g, '&quot;')}" aria-pressed="${on}">${on ? 'Targeted' : 'Target'}</button>`;
 }
 function targetBtnClass(on) {
-  return 'shrink-0 w-24 py-2 rounded text-xs font-bold uppercase tracking-wide border-2 ' +
+  return 'shrink-0 min-w-[4.25rem] px-2 py-1 rounded text-[10px] leading-tight font-bold uppercase tracking-wide border ' +
     (on ? 'border-red-600 text-red-400 bg-transparent' : 'border-red-600 bg-red-600 hover:bg-red-500 text-white');
 }
-/** One draft-pool tile: photo + name | last-season points | Target. Stacks on phones. */
-function draftPoolTileHtml(w, { cls = '', attrs = '', photo = 'h-12 w-12' } = {}) {
+/** One compact draft-pool tile: photo | name over "Total Points Scored Last Season: N" | Target. */
+function draftPoolTileHtml(w, { cls = '', attrs = '' } = {}) {
   const nm = String(w).replace(/"/g, '&quot;');
-  return `<div class="${cls} text-left text-sm px-2 py-2 rounded bg-black/50 border border-gray-800 flex flex-col sm:flex-row sm:items-center gap-2" ${attrs} data-name="${nm}">` +
-    `<div class="flex items-center gap-2 min-w-0 sm:w-2/5">${portraitHtml(w, photo)}<span class="truncate">${w}</span></div>` +
-    `<div class="flex items-center justify-between gap-2 min-w-0 sm:flex-1">` +
-      `<span class="text-xs text-gray-400 sm:flex-1 sm:text-center">Total Points Scored Last Season: <span class="font-mono font-bold text-white">${getDraftPts(w) || 0}</span></span>` +
-      targetBtnHtml(w) +
-    `</div></div>`;
+  const pts = getDraftPts(w) || 0;
+  return `<div class="${cls} text-left px-1.5 py-1 rounded bg-black/50 border border-gray-800 flex items-center gap-2 min-w-0" ${attrs} data-name="${nm}">` +
+    portraitHtml(w, 'h-9 w-9') +
+    `<div class="min-w-0 flex-1 leading-tight">` +
+      `<span class="truncate block text-[13px] font-medium" title="${nm}">${w}</span>` +
+      `<span class="truncate block text-[10px] text-gray-500" title="Total Points Scored Last Season: ${pts}">Total Points Scored Last Season: <span class="font-mono text-gray-300">${pts}</span></span>` +
+    `</div>` +
+    targetBtnHtml(w) +
+  `</div>`;
 }
 function refreshTargetButtons() {
   const on = new Set(getTargetLines().map(targetKey));
@@ -5342,8 +5345,8 @@ async function renderDraft() {
           </div>
           <input id="draft-pool-filter" type="search" placeholder="Search pool…" class="w-full mb-2 bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm" />
           ${draftPoolSortToggleHtml()}
-          <div id="draft-pool-grid" class="max-h-96 overflow-y-auto grid grid-cols-1 gap-2 mb-3">
-            ${available.map(w => draftPoolTileHtml(w, { cls: 'draft-pick-btn hover:bg-gray-800 cursor-pointer', attrs: 'draggable="true"', photo: 'h-14 w-14' })).join('')}
+          <div id="draft-pool-grid" class="max-h-96 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 mb-3">
+            ${available.map(w => draftPoolTileHtml(w, { cls: 'draft-pick-btn hover:bg-gray-800 cursor-pointer', attrs: 'draggable="true"' })).join('')}
           </div>
         ` : `<p class="text-center text-gray-500 text-sm">Waiting for ${name} to pick. You can still review the board below.</p>`}
       `;
@@ -5421,8 +5424,8 @@ async function renderDraft() {
         <div id="draft-pool-count" class="text-xs text-gray-400 mb-2">Draft pool \u2014 ${pool.length} wrestler${pool.length === 1 ? '' : 's'}</div>
         ${draftPoolSortToggleHtml()}
         ${canTargetNow() ? '<div class="text-xs text-gray-500 mb-2">Won\u2019t be at the draft? Tap <strong class="text-red-400">Target</strong> to add a wrestler to Your Target List (saved automatically).</div>' : ''}
-        <div id="draft-pre-pool" class="max-h-96 overflow-y-auto grid grid-cols-1 gap-2">
-          ${pool.map(w => draftPoolTileHtml(w, { cls: 'draft-pre-card', photo: 'h-12 w-12' })).join('') || '<p class="text-gray-500 text-sm">No pool uploaded yet</p>'}
+        <div id="draft-pre-pool" class="max-h-96 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+          ${pool.map(w => draftPoolTileHtml(w, { cls: 'draft-pre-card' })).join('') || '<p class="text-gray-500 text-sm">No pool uploaded yet</p>'}
         </div>
       `;
       const prePool = document.getElementById('draft-pre-pool');

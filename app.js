@@ -4629,8 +4629,75 @@ async function loadAutopick(pin) {
   return data?.ranked || [];
 }
 
+// ----- Target List (the autopick list) -----
+// The textbox #autopick-list IS the list (one name per line, best first). The red
+// "Target" button on each draft-pool tile adds that wrestler's exact pool name to the
+// bottom of the textbox and saves through saveAutopickList() (same path as the Save
+// button); "Targeted" + tap removes him. Only the logged-in owner's own list.
+const targetKey = (n) => String(n || '').toLowerCase().trim(); // same match rule as make_draft_pick
+function canTargetNow() { return !!currentUser && !isReadOnlyViewer() && !!document.getElementById('autopick-list'); }
+function getTargetLines() {
+  return (document.getElementById('autopick-list')?.value || '').split('\n').map(l => l.trim()).filter(Boolean);
+}
+function isTargeted(name) { const k = targetKey(name); return getTargetLines().some(l => targetKey(l) === k); }
+function targetBtnHtml(w) {
+  if (!canTargetNow()) return '';
+  const on = isTargeted(w);
+  return `<button type="button" class="draft-target-btn ${targetBtnClass(on)}" data-name="${String(w).replace(/"/g, '&quot;')}" aria-pressed="${on}">${on ? 'Targeted' : 'Target'}</button>`;
+}
+function targetBtnClass(on) {
+  return 'shrink-0 w-24 py-2 rounded text-xs font-bold uppercase tracking-wide border-2 ' +
+    (on ? 'border-red-600 text-red-400 bg-transparent' : 'border-red-600 bg-red-600 hover:bg-red-500 text-white');
+}
+/** One draft-pool tile: photo + name | last-season points | Target. Stacks on phones. */
+function draftPoolTileHtml(w, { cls = '', attrs = '', photo = 'h-12 w-12' } = {}) {
+  const nm = String(w).replace(/"/g, '&quot;');
+  return `<div class="${cls} text-left text-sm px-2 py-2 rounded bg-black/50 border border-gray-800 flex flex-col sm:flex-row sm:items-center gap-2" ${attrs} data-name="${nm}">` +
+    `<div class="flex items-center gap-2 min-w-0 sm:w-2/5">${portraitHtml(w, photo)}<span class="truncate">${w}</span></div>` +
+    `<div class="flex items-center justify-between gap-2 min-w-0 sm:flex-1">` +
+      `<span class="text-xs text-gray-400 sm:flex-1 sm:text-center">Total Points Scored Last Season: <span class="font-mono font-bold text-white">${getDraftPts(w) || 0}</span></span>` +
+      targetBtnHtml(w) +
+    `</div></div>`;
+}
+function refreshTargetButtons() {
+  const on = new Set(getTargetLines().map(targetKey));
+  document.querySelectorAll('.draft-target-btn').forEach(b => {
+    const t = on.has(targetKey(b.dataset.name));
+    b.textContent = t ? 'Targeted' : 'Target';
+    b.className = 'draft-target-btn ' + targetBtnClass(t);
+    b.setAttribute('aria-pressed', String(t));
+  });
+}
+let targetSaveChain = Promise.resolve();
+function queueTargetSave() {
+  // Saves run one after another; each reads the textbox when it runs, so the last one wins.
+  targetSaveChain = targetSaveChain.then(() => saveAutopickList()).catch(() => {});
+  return targetSaveChain;
+}
+function toggleTarget(name) {
+  if (guardReadOnly('build a target list')) return;
+  const ta = document.getElementById('autopick-list');
+  if (!ta || !currentUser) return;
+  const lines = getTargetLines();
+  const k = targetKey(name);
+  const i = lines.findIndex(l => targetKey(l) === k);
+  if (i >= 0) lines.splice(i, 1); else lines.push(name); // exact pool spelling, at the bottom
+  ta.value = lines.join('\n');
+  refreshTargetButtons();
+  queueTargetSave();
+}
+function wireTargetButtons(root) {
+  (root || document).querySelectorAll('.draft-target-btn').forEach(b => {
+    // Never let a Target tap reach the tile (which selects a pick during the draft)
+    b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); toggleTarget(b.dataset.name); });
+    b.addEventListener('pointerdown', (e) => e.stopPropagation());
+    b.setAttribute('draggable', 'false');
+    b.addEventListener('dragstart', (e) => { e.preventDefault(); e.stopPropagation(); });
+  });
+}
+
 async function saveAutopickList() {
-  if (guardReadOnly('save an autopick list')) return;
+  if (guardReadOnly('save a target list')) return;
   const text = document.getElementById('autopick-list')?.value || '';
   const ranked = text.split('\n').map(l => l.trim()).filter(Boolean);
   const { error } = await window.supabaseClient.from('draft_autopicks').upsert({
@@ -4642,7 +4709,7 @@ async function saveAutopickList() {
   if (error) {
     if (msg) { msg.textContent = 'Error: ' + error.message; msg.className = 'text-sm mt-2 text-red-400'; }
   } else {
-    if (msg) { msg.textContent = 'Autopick list saved (' + ranked.length + ' names)'; msg.className = 'text-sm mt-2 text-emerald-400'; }
+    if (msg) { msg.textContent = 'Target list saved (' + ranked.length + ' name' + (ranked.length === 1 ? '' : 's') + ')'; msg.className = 'text-sm mt-2 text-emerald-400'; }
   }
 }
 
@@ -5275,18 +5342,13 @@ async function renderDraft() {
           </div>
           <input id="draft-pool-filter" type="search" placeholder="Search pool…" class="w-full mb-2 bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm" />
           ${draftPoolSortToggleHtml()}
-          <div id="draft-pool-grid" class="max-h-80 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 mb-3">
-            ${available.map(w => `
-              <div class="draft-pick-btn text-left text-sm px-2 py-2 rounded bg-black/50 hover:bg-gray-800 border border-gray-800 flex items-center gap-2 cursor-pointer" draggable="true" data-name="${String(w).replace(/"/g, '&quot;')}">
-                ${portraitHtml(w, 'h-14 w-14')}
-                <span class="truncate flex-1">${w}</span>
-                <span class="text-gray-500 font-mono text-xs">${getDraftPts(w)}</span>
-              </div>
-            `).join('')}
+          <div id="draft-pool-grid" class="max-h-96 overflow-y-auto grid grid-cols-1 gap-2 mb-3">
+            ${available.map(w => draftPoolTileHtml(w, { cls: 'draft-pick-btn hover:bg-gray-800 cursor-pointer', attrs: 'draggable="true"', photo: 'h-14 w-14' })).join('')}
           </div>
         ` : `<p class="text-center text-gray-500 text-sm">Waiting for ${name} to pick. You can still review the board below.</p>`}
       `;
 
+      wireTargetButtons(pickArea);
       if (canPick) {
         let selected = '';
         const label = document.getElementById('draft-selected-label');
@@ -5358,18 +5420,14 @@ async function renderDraft() {
         </div>
         <div id="draft-pool-count" class="text-xs text-gray-400 mb-2">Draft pool \u2014 ${pool.length} wrestler${pool.length === 1 ? '' : 's'}</div>
         ${draftPoolSortToggleHtml()}
-        <div id="draft-pre-pool" class="max-h-96 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2">
-          ${pool.map(w => `
-            <div class="draft-pre-card text-left text-sm px-2 py-2 rounded bg-black/50 border border-gray-800 flex items-center gap-2" data-name="${String(w).replace(/"/g, '&quot;')}">
-              ${portraitHtml(w, 'h-12 w-12')}
-              <span class="truncate flex-1">${w}</span>
-              <span class="text-gray-500 font-mono text-xs">${getDraftPts(w)}</span>
-            </div>
-          `).join('') || '<p class="text-gray-500 text-sm">No pool uploaded yet</p>'}
+        ${canTargetNow() ? '<div class="text-xs text-gray-500 mb-2">Won\u2019t be at the draft? Tap <strong class="text-red-400">Target</strong> to add a wrestler to Your Target List (saved automatically).</div>' : ''}
+        <div id="draft-pre-pool" class="max-h-96 overflow-y-auto grid grid-cols-1 gap-2">
+          ${pool.map(w => draftPoolTileHtml(w, { cls: 'draft-pre-card', photo: 'h-12 w-12' })).join('') || '<p class="text-gray-500 text-sm">No pool uploaded yet</p>'}
         </div>
       `;
       const prePool = document.getElementById('draft-pre-pool');
       if (prePool) prePool.scrollTop = preScroll; // keep the reader's place when the tab refreshes
+      wireTargetButtons(pickArea);
       wireDraftPoolSortToggle(pickArea, () => renderDraft());
     }
   }
@@ -5399,6 +5457,7 @@ async function renderDraft() {
   if (ta && currentUser) {
     const ranked = await loadAutopick(currentUser);
     if (!ta.value) ta.value = ranked.join('\n');
+    refreshTargetButtons();
   }
   await renderAllAutopicks();
 }
@@ -5817,7 +5876,7 @@ async function renderAllAutopicks() {
   }
   const { data: rows } = await window.supabaseClient.from('draft_autopicks').select('pin, ranked, updated_at');
   if (!rows || !rows.length) {
-    el.innerHTML = '<p class="text-gray-500">No autopick lists submitted yet</p>';
+    el.innerHTML = '<p class="text-gray-500">No target lists submitted yet</p>';
     return;
   }
   el.innerHTML = rows.map(r => {
@@ -6791,6 +6850,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   document.getElementById('save-autopick')?.addEventListener('click', saveAutopickList);
+  document.getElementById('autopick-list')?.addEventListener('input', refreshTargetButtons);
   document.getElementById('draft-fight-save')?.addEventListener('click', saveDraftFightUrl);
   document.getElementById('draft-fight-parse')?.addEventListener('click', applyDraftFightPaste);
   document.getElementById('draft-fight-lock')?.addEventListener('click', lockDraftFightOrder);

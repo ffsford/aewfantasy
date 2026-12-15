@@ -5098,7 +5098,7 @@ function draftPickErrorMessage(res, division) {
       if (res.status === 'paused') return 'The draft is paused. Wait for the commissioner to resume it.';
       return 'The draft is not running right now.';
     case 'stale_pick': return 'That pick was already made — the board has moved on. Refreshed.';
-    case 'not_your_turn': return 'It\u2019s not your turn. The board has been refreshed.';
+    case 'not_your_turn': return 'It\u2019s not your turn \u2014 you can only pick for your own team. The board has been refreshed.';
     case 'already_taken':
       if (res.taken_in_division && res.taken_in_division !== division) {
         return (res.message || 'That wrestler is already drafted.') + ' (taken in ' + divisionLabel(res.taken_in_division) + ' \u2014 one AEW roster for the whole league). Pick someone else.';
@@ -5118,7 +5118,8 @@ function draftPickErrorMessage(res, division) {
 }
 
 /**
- * Make the current pick. Manual: `wrestler` is the owner's (or commissioner's) choice.
+ * Make the current pick. Manual: `wrestler` is the on-the-clock owner's own choice
+ * (nobody, the commissioner included, picks for another team).
  * Auto (isAuto): `wrestler` is ignored — the server chooses.
  * expectedPick = the 0-based pick index the caller was looking at; the server rejects
  * the call if the board has moved on. Returns true when this call's pick landed.
@@ -5130,10 +5131,15 @@ async function makeDraftPick(division, wrestler, isAuto = false, expectedPick = 
   if (!isAuto && !wrestler) return fail('Choose a wrestler first.');
 
   let pickIndex = expectedPick;
-  if (pickIndex === null || pickIndex === undefined) {
+  if (pickIndex === null || pickIndex === undefined || !isAuto) {
     const { draft } = await loadDraftState(division);
     if (!draft || draft.status !== 'active') return fail('The draft is not running right now.');
-    pickIndex = draft.current_pick || 0;
+    if (pickIndex === null || pickIndex === undefined) pickIndex = draft.current_pick || 0;
+    // A manual pick is only for your own team, on your own turn (commissioner included).
+    if (!isAuto && getSnakePin(draft.order_pins || [], pickIndex) !== currentUser) {
+      renderDraft();
+      return fail('It\u2019s not your turn. You can only pick for your own team.');
+    }
   }
 
   const { data: res, error } = await window.supabaseClient.rpc('make_draft_pick', {
@@ -5172,7 +5178,7 @@ async function makeDraftPick(division, wrestler, isAuto = false, expectedPick = 
   return true;
 }
 
-async function tryAutopick(division, reason = 'forced') {
+async function tryAutopick(division, reason = 'absent') {
   if (isReadOnlyViewer()) return false;
   const { draft } = await loadDraftState(division);
   if (!draft || draft.status !== 'active') return false;
@@ -5251,7 +5257,11 @@ async function renderDraft() {
       const isMyTurn = pin === currentUser;
       const available = sortDraftPool(data.masterRoster.filter(w => !takenNow.has(w.toLowerCase().trim())));
 
-      const canPick = isMyTurn || isCommish;
+      // Only the team on the clock may choose its own pick. The commissioner picks
+      // only for his own team, like every owner (league rule: nobody picks for
+      // anyone else). Absent owners are handled by the SYSTEM autopick: their
+      // uploaded list first, else best available by last season's points.
+      const canPick = isMyTurn;
       pickArea.innerHTML = `
         <div class="text-center mb-3">
           <div class="text-sm text-gray-400">On the clock</div>
@@ -5274,7 +5284,6 @@ async function renderDraft() {
               </div>
             `).join('')}
           </div>
-          ${isCommish && !isMyTurn ? `<button type="button" id="draft-autopick-btn" class="w-full bg-gray-700 hover:bg-gray-600 py-2 rounded-lg text-sm">Force Autopick for ${name}</button>` : ''}
         ` : `<p class="text-center text-gray-500 text-sm">Waiting for ${name} to pick. You can still review the board below.</p>`}
       `;
 
@@ -5324,7 +5333,6 @@ async function renderDraft() {
             el.style.display = !q || n.includes(q) ? '' : 'none';
           });
         });
-        document.getElementById('draft-autopick-btn')?.addEventListener('click', () => tryAutopick(focusDiv));
         wireDraftPoolSortToggle(pickArea, () => renderDraft());
         if (draftPendingSelection && draftPendingSelection.key === pickKey && available.includes(draftPendingSelection.name)) {
           selectWrestler(draftPendingSelection.name);
@@ -5373,7 +5381,7 @@ async function renderDraft() {
           <span class="text-gray-400 w-12">R${p.round}</span>
           <span class="font-medium w-20 truncate">${data.users[p.pin]?.name || p.pin}</span>
           ${p.wrestler ? portraitHtml(p.wrestler, 'h-12 w-12') : ''}
-          <span class="${p.is_auto ? 'text-gray-400 italic' : 'text-white'} truncate"${p.is_auto ? ' title="Autopicked: owner not in the draft room (or commissioner forced it)"' : ''}>${p.wrestler || '—'}${p.is_auto ? ' (autopick)' : ''}</span>
+          <span class="${p.is_auto ? 'text-gray-400 italic' : 'text-white'} truncate"${p.is_auto ? ' title="Autopicked by the system: owner not in the draft room"' : ''}>${p.wrestler || '—'}${p.is_auto ? ' (autopick)' : ''}</span>
         </div>
       `).join('');
     }

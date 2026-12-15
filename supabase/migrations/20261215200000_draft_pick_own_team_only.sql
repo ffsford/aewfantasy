@@ -8,7 +8,7 @@
 -- make_draft_pick()'s authorization is removed. Everything else is identical.
 -- Autopicks (p_is_autopick = true) are unchanged: any logged-in league team may
 -- TRIGGER one (absent-owner autopick runs in every open browser, and the
--- commissioner's Force Autopick button), but the server alone chooses the wrestler,
+-- that is the only trigger; there is no commissioner Force Autopick), but the server alone chooses the wrestler,
 -- and it is always credited to the team on the clock.
 --
 -- The guard triggers (drafts_write_guard / draft_picks_write_guard) need no change:

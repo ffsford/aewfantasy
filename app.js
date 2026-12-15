@@ -5178,7 +5178,7 @@ async function makeDraftPick(division, wrestler, isAuto = false, expectedPick = 
   return true;
 }
 
-async function tryAutopick(division, reason = 'forced') {
+async function tryAutopick(division, reason = 'absent') {
   if (isReadOnlyViewer()) return false;
   const { draft } = await loadDraftState(division);
   if (!draft || draft.status !== 'active') return false;
@@ -5262,9 +5262,6 @@ async function renderDraft() {
       // anyone else). Absent owners are handled by the SYSTEM autopick: their
       // uploaded list first, else best available by last season's points.
       const canPick = isMyTurn;
-      // Commissioner-only: hand the current pick to the SYSTEM autopick (same rule
-      // as an absent owner). The commissioner never chooses the wrestler.
-      const showForceAuto = isCommish && !isMyTurn && !isReadOnlyViewer();
       pickArea.innerHTML = `
         <div class="text-center mb-3">
           <div class="text-sm text-gray-400">On the clock</div>
@@ -5288,13 +5285,7 @@ async function renderDraft() {
             `).join('')}
           </div>
         ` : `<p class="text-center text-gray-500 text-sm">Waiting for ${name} to pick. You can still review the board below.</p>`}
-        ${showForceAuto ? `<button type="button" id="draft-autopick-btn" class="mt-3 w-full bg-gray-700 hover:bg-gray-600 py-2 rounded-lg text-sm">Force Autopick for ${name}</button>
-          <p class="text-xs text-gray-500 mt-1 text-center">The system picks for ${name}: their autopick list first, otherwise the best available wrestler by last season's points. You don't choose the wrestler.</p>` : ''}
       `;
-      document.getElementById('draft-autopick-btn')?.addEventListener('click', () => {
-        if (!confirm('Let the system autopick for ' + name + ' now?\n\nIt uses ' + name + "'s autopick list, or the best available wrestler by last season's points if there is no list. You won't choose the wrestler.")) return;
-        tryAutopick(focusDiv);
-      });
 
       if (canPick) {
         let selected = '';
@@ -5390,7 +5381,7 @@ async function renderDraft() {
           <span class="text-gray-400 w-12">R${p.round}</span>
           <span class="font-medium w-20 truncate">${data.users[p.pin]?.name || p.pin}</span>
           ${p.wrestler ? portraitHtml(p.wrestler, 'h-12 w-12') : ''}
-          <span class="${p.is_auto ? 'text-gray-400 italic' : 'text-white'} truncate"${p.is_auto ? ' title="Autopicked by the system: owner not in the draft room (or commissioner pressed Force Autopick)"' : ''}>${p.wrestler || '—'}${p.is_auto ? ' (autopick)' : ''}</span>
+          <span class="${p.is_auto ? 'text-gray-400 italic' : 'text-white'} truncate"${p.is_auto ? ' title="Autopicked by the system: owner not in the draft room"' : ''}>${p.wrestler || '—'}${p.is_auto ? ' (autopick)' : ''}</span>
         </div>
       `).join('');
     }

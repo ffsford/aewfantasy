@@ -364,7 +364,7 @@ function portraitHtml(name, sizeClass) {
   if (!url) return ph;
   // Try .png; on fail try .jpg once; then show initials
   const onerr = "if(!this.dataset.tried){this.dataset.tried='1';this.src=this.src.replace(/\\.png$/i,'.jpg');return;} this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.classList.remove('hidden');";
-  return `<img src="${url}" alt="" class="${sz} rounded object-cover flex-shrink-0 border border-gray-700 bg-black" onerror="${onerr}" />` +
+  return `<img src="${url}" alt="" loading="lazy" decoding="async" class="${sz} rounded object-cover flex-shrink-0 border border-gray-700 bg-black" onerror="${onerr}" />` +
     `<div class="hidden ${sz} rounded bg-gray-800 flex items-center justify-center text-[10px] font-bold text-gray-500 flex-shrink-0 border border-gray-700">${initials}</div>`;
 }
 
@@ -5276,7 +5276,7 @@ async function renderDraft() {
           <input id="draft-pool-filter" type="search" placeholder="Search pool…" class="w-full mb-2 bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm" />
           ${draftPoolSortToggleHtml()}
           <div id="draft-pool-grid" class="max-h-80 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 mb-3">
-            ${available.slice(0, 200).map(w => `
+            ${available.map(w => `
               <div class="draft-pick-btn text-left text-sm px-2 py-2 rounded bg-black/50 hover:bg-gray-800 border border-gray-800 flex items-center gap-2 cursor-pointer" draggable="true" data-name="${String(w).replace(/"/g, '&quot;')}">
                 ${portraitHtml(w, 'h-14 w-14')}
                 <span class="truncate flex-1">${w}</span>
@@ -5341,7 +5341,10 @@ async function renderDraft() {
     } else if (d?.status === 'complete') {
       pickArea.innerHTML = '<div class="text-center text-emerald-400 py-4 font-semibold">Draft complete</div>';
     } else {
+      // The WHOLE pool (every wrestler, 0-point ones included), spelled exactly as
+      // stored, so owners can copy names from here into their autopick list.
       const pool = sortDraftPool((data.masterRoster || []).filter(w => !takenNow.has(w.toLowerCase().trim())));
+      const preScroll = document.getElementById('draft-pre-pool')?.scrollTop || 0;
       const orderReady = d?.order_pins?.length;
       const when = d?.scheduled_at ? new Date(d.scheduled_at) : null;
       pickArea.innerHTML = `
@@ -5353,11 +5356,11 @@ async function renderDraft() {
             ? `<div class="text-xs text-gray-400 mt-2">Order locked: ${(d.order_pins || []).map(p => data.users[p]?.name || p).join(' → ')}</div>`
             : `<div class="text-xs text-gray-500 mt-2">Draft order is set when the commissioner runs the Draft Fight and locks the result.</div>`}
         </div>
-        <div class="text-xs text-gray-400 mb-2">Draft pool \u2014 prepare your board${pool.length > 80 ? ' (first 80 shown)' : ''}</div>
+        <div id="draft-pool-count" class="text-xs text-gray-400 mb-2">Draft pool \u2014 ${pool.length} wrestler${pool.length === 1 ? '' : 's'}</div>
         ${draftPoolSortToggleHtml()}
-        <div class="max-h-64 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2">
-          ${pool.slice(0, 80).map(w => `
-            <div class="text-left text-sm px-2 py-2 rounded bg-black/50 border border-gray-800 flex items-center gap-2">
+        <div id="draft-pre-pool" class="max-h-96 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2">
+          ${pool.map(w => `
+            <div class="draft-pre-card text-left text-sm px-2 py-2 rounded bg-black/50 border border-gray-800 flex items-center gap-2" data-name="${String(w).replace(/"/g, '&quot;')}">
               ${portraitHtml(w, 'h-12 w-12')}
               <span class="truncate flex-1">${w}</span>
               <span class="text-gray-500 font-mono text-xs">${getDraftPts(w)}</span>
@@ -5365,6 +5368,8 @@ async function renderDraft() {
           `).join('') || '<p class="text-gray-500 text-sm">No pool uploaded yet</p>'}
         </div>
       `;
+      const prePool = document.getElementById('draft-pre-pool');
+      if (prePool) prePool.scrollTop = preScroll; // keep the reader's place when the tab refreshes
       wireDraftPoolSortToggle(pickArea, () => renderDraft());
     }
   }

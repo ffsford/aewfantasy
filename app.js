@@ -4727,6 +4727,7 @@ const DRAFT_ABSENT_GRACE_MS = 15000;
 const DRAFT_ABSENT_CHECK_MS = 4000;
 const draftPresenceSeen = {}; // pin -> { value, seenAt } (local clock)
 let absentAutopickRunning = false;
+let lastDraftBoardSig = '';
 
 function isInDraftRoom() {
   return !!currentUser && document.querySelector('.nav-btn.active')?.dataset?.tab === 'draft';
@@ -4780,7 +4781,12 @@ async function tryAbsentAutopicks() {
   if (absentAutopickRunning) return;
   absentAutopickRunning = true;
   try {
-    const { data: drafts } = await window.supabaseClient.from('drafts').select('division, status');
+    const { data: drafts } = await window.supabaseClient.from('drafts').select('division, status, current_pick');
+    // Redraw the Draft tab as soon as any board moves (a pick, pause, resume), so the
+    // next owner sees "On the clock ... (you)" within a few seconds instead of waiting
+    // for the 30-second refresh.
+    const sig = JSON.stringify((drafts || []).map(d => [d.division, d.status, d.current_pick]));
+    if (sig !== lastDraftBoardSig) { const first = !lastDraftBoardSig; lastDraftBoardSig = sig; if (!first && isInDraftRoom()) renderDraft(); }
     const active = (drafts || []).filter(d => d.status === 'active').map(d => d.division);
     if (!active.length) return;
     await refreshDraftPresence();
@@ -5047,10 +5053,17 @@ async function startDraft(division) {
 }
 
 async function setDraftStatus(division, status) {
-  await window.supabaseClient.from('drafts').update({
+  if (guardReadOnly('pause or resume the draft')) return;
+  if (!isCommissioner()) return alert('Only the commissioner can pause or resume the draft.');
+  // Pause only a running draft; Resume only a paused one. A finished (or not started)
+  // draft is never touched, so a stray click can't reopen a completed draft.
+  const from = status === 'active' ? 'paused' : 'active';
+  const { data: rows, error } = await window.supabaseClient.from('drafts').update({
     status,
     updated_at: new Date().toISOString()
-  }).eq('division', division);
+  }).eq('division', division).eq('status', from).select('division');
+  if (error) alert('Could not change the draft: ' + error.message);
+  else if (!rows || !rows.length) alert(division.toUpperCase() + ' draft is not ' + (from === 'paused' ? 'paused' : 'running') + ', so there is nothing to ' + (status === 'active' ? 'resume' : 'pause') + '.');
   renderDraft();
   if (status === 'active') tryAbsentAutopicks();
 }

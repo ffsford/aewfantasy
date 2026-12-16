@@ -5104,7 +5104,16 @@ async function renderDraftFightPanel(focusDiv, canSeeAll) {
   if (!panel) return;
   const commishBox = document.getElementById('draft-fight-commish');
   const isCommish = !!(data.users[currentUser]?.isCommissioner);
-  if (commishBox) commishBox.classList.toggle('hidden', !isCommish);
+  // Commissioner only (Brian, Dec 16): the commissioner shares the Draft Fight watch
+  // link with the league himself, so owners never see this panel or load the fight.
+  if (!isCommish) {
+    panel.classList.add('hidden');
+    const f = document.getElementById('draft-fight-frame');
+    if (f && f.getAttribute('src')) f.removeAttribute('src');
+    return;
+  }
+  panel.classList.remove('hidden');
+  if (commishBox) commishBox.classList.remove('hidden');
   const url = await loadDraftFightUrl(focusDiv);
   applyDraftFightFrame(url || 'https://www.draftfight.com/create-battle');
   const { draft } = await loadDraftState(focusDiv);

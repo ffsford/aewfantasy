@@ -428,7 +428,8 @@
             <p class="text-gray-500">No picks yet</p>
           </div>
         </div>
-        <div id="draft-fight-panel" class="bg-aew-card rounded-xl border border-aew-gold/30 p-4 mb-6">
+        <!-- Commissioner only: hidden by default; app.js unhides it for the commissioner -->
+        <div id="draft-fight-panel" class="hidden bg-aew-card rounded-xl border border-aew-gold/30 p-4 mb-6">
           <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
             <div>
               <h3 class="font-bold text-aew-gold">Draft Fight — Order Spectacle</h3>
@@ -437,7 +438,7 @@
             <a id="draft-fight-open" href="https://www.draftfight.com/create-battle" target="_blank" rel="noopener" class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-2 rounded-lg">Open in new tab</a>
           </div>
           <div id="draft-fight-commish" class="hidden mb-3">
-            <label class="block text-xs text-gray-400 mb-1">Fight / replay URL for this division (optional — paste after you create the fight so everyone watches the same one)</label>
+            <label class="block text-xs text-gray-400 mb-1">Fight / replay URL for this division (optional — paste the fight or replay link here for your own reference; share the watch link with the league yourself)</label>
             <div class="flex flex-wrap gap-2">
               <input id="draft-fight-url" type="url" placeholder="https://www.draftfight.com/..." class="flex-1 min-w-[16rem] bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm" />
               <button type="button" id="draft-fight-save" class="bg-aew-gold text-black font-bold px-4 py-2 rounded-lg text-sm">Save URL</button>
@@ -455,7 +456,7 @@
             <p id="draft-fight-lock-msg" class="text-xs mt-1 text-gray-500"></p>
           </div>
           <div class="rounded-xl overflow-hidden border border-gray-800 bg-black">
-            <iframe id="draft-fight-frame" title="Draft Fight" src="https://www.draftfight.com/create-battle" class="w-full h-[640px] bg-black" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
+            <iframe id="draft-fight-frame" title="Draft Fight" class="w-full h-[640px] bg-black" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe>
           </div>
           <p class="text-[11px] text-gray-500 mt-2">If the frame is blank, use Open in new tab — some browsers block third-party embeds.</p>
         </div>

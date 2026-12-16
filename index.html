@@ -1,6 +1,23 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script>
+    // Before first paint: if a saved login exists, hide the login screen while the app
+    // restores it, so a refresh doesn't flash the login page. app.js removes this class
+    // once the app is shown or the login turns out to be invalid.
+    (function () {
+      try {
+        var s = JSON.parse(localStorage.getItem('aew_session_v1') || 'null');
+        var has = (s && typeof s.token === 'string' && s.token) || localStorage.getItem('aew_viewer_v1') === '1';
+        if (has) {
+          document.documentElement.classList.add('aew-restoring');
+          // Safety net: if the app never finishes (e.g. script failed to load), show login.
+          setTimeout(function () { document.documentElement.classList.remove('aew-restoring'); }, 15000);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>html.aew-restoring #login-screen { display: none !important; }</style>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>AEW Fantasy League  Season 9</title>

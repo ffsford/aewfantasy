@@ -3468,6 +3468,7 @@ async function enterApp() {
   }
   document.getElementById('login-screen').classList.add('hidden');
   document.getElementById('app').classList.remove('hidden');
+  document.documentElement.classList.remove('aew-restoring');
 
   const badge = (u.name || currentUser) + (u.isCommissioner ? ' ⭐' : '') + (isReadOnlyViewer() ? ' (view only)' : '');
   document.getElementById('user-badge').textContent = badge;
@@ -6933,6 +6934,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     currentUser = null; // team no longer exists
     clearSession();
   }
+  // Restore finished: drop the pre-paint hold (login shows again if it was not restored)
+  document.documentElement.classList.remove('aew-restoring');
 
 
   document.getElementById('wheel-live-ok')?.addEventListener('click', () => {

@@ -4609,6 +4609,119 @@ function renderForeignObjects() {
   fillActivateFOTypes();
 }
 
+// ---------- Draft pick bell ----------
+// A short ring-bell "ding ding ding" plays once on every client viewing the Draft tab
+// whenever a new pick lands (manual or autopick). The sound is synthesized with the
+// Web Audio API (no audio files). Front-end only; all failures are swallowed so audio
+// can never break the draft. Mute is remembered in localStorage (default: sound on).
+const DRAFT_BELL_MUTE_KEY = 'aew_draft_bell_muted';
+const DRAFT_BELL_STALE_MS = 90000; // seen the board this recently, or resync silently (no catch-up dings)
+let draftBellCtx = null;
+let draftBellUnlocked = false;
+const draftBellSeen = {}; // division -> { maxId, at }
+
+function isDraftBellMuted() {
+  try { return localStorage.getItem(DRAFT_BELL_MUTE_KEY) === '1'; } catch (e) { return false; }
+}
+
+// Schedules the bell strikes on any (Offline)AudioContext. Every strike is a few
+// inharmonic metal partials with fast attack + exponential decay, plus a tiny
+// "clank" burst. Peak level is kept modest (~0.3 before the safety limiter).
+function scheduleBellDings(ctx, dest, t0, dings) {
+  const n = dings || 3, gap = 0.3, f0 = 700;
+  const partials = [[1, 1.0, 1.1], [2.01, 0.55, 0.8], [2.74, 0.4, 0.6], [3.93, 0.22, 0.4], [5.43, 0.12, 0.25]]; // ratio, level, decay seconds
+  const out = ctx.createGain(); out.gain.value = 0.3; out.connect(dest);
+  for (let i = 0; i < n; i++) {
+    const t = t0 + i * gap, last = i === n - 1;
+    partials.forEach(([r, lvl, dec]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = f0 * r;
+      const d = last ? dec * 1.4 : dec * 0.55; // earlier dings are damped so they stay distinct
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(lvl * 0.5, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+      o.connect(g); g.connect(out); o.start(t); o.stop(t + d + 0.05);
+    });
+    const len = Math.floor(ctx.sampleRate * 0.03), buf = ctx.createBuffer(1, len, ctx.sampleRate), ch = buf.getChannelData(0);
+    for (let k = 0; k < len; k++) ch[k] = (Math.random() * 2 - 1) * Math.pow(1 - k / len, 3);
+    const ns = ctx.createBufferSource(), ng = ctx.createGain(), hp = ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = 2500; ng.gain.value = 0.25;
+    ns.buffer = buf; ns.connect(hp); hp.connect(ng); ng.connect(out); ns.start(t);
+  }
+}
+
+function getDraftBellCtx() {
+  if (draftBellCtx) return draftBellCtx;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  draftBellCtx = new AC();
+  return draftBellCtx;
+}
+
+// Browsers only allow sound after a tap/click/key press, so create + resume the audio
+// context on the first one (login counts) and play one silent sample (needed on iOS).
+function unlockDraftBell() {
+  try {
+    const ctx = getDraftBellCtx();
+    if (!ctx) return;
+    const p = ctx.resume && ctx.resume();
+    if (p && p.catch) p.catch(() => {});
+    const b = ctx.createBuffer(1, 1, 22050), s = ctx.createBufferSource();
+    s.buffer = b; s.connect(ctx.destination); s.start(0);
+    draftBellUnlocked = true;
+  } catch (e) { /* audio blocked or unsupported: stay silent */ }
+}
+['pointerdown', 'touchend', 'click', 'keydown'].forEach(evt => {
+  document.addEventListener(evt, () => { if (!draftBellUnlocked) unlockDraftBell(); }, { capture: true, passive: true });
+});
+
+// preview=true: one soft ding (used when someone un-mutes). Never throws.
+function playDraftBell(preview) {
+  try {
+    if (isDraftBellMuted() && !preview) return;
+    const ctx = getDraftBellCtx();
+    if (!ctx) return;
+    if (ctx.state === 'suspended' && ctx.resume) { const p = ctx.resume(); if (p && p.catch) p.catch(() => {}); }
+    const lim = ctx.createDynamicsCompressor(); // safety limiter
+    lim.connect(ctx.destination);
+    scheduleBellDings(ctx, lim, ctx.currentTime + 0.02, preview ? 1 : 3);
+  } catch (e) { /* audio blocked or unsupported: stay silent */ }
+}
+
+// Called every time the Draft tab loads a division's picks. Rings once when a pick
+// we haven't seen yet has landed. First look at a board, or a long gap since the
+// last look (backgrounded phone, other tab), just records the picks silently.
+function checkDraftBell(division, picks) {
+  try {
+    if (!isInDraftRoom()) return;
+    const maxId = (picks || []).reduce((m, p) => Math.max(m, Number(p.id) || 0), 0);
+    const now = Date.now(), seen = draftBellSeen[division];
+    if (!seen || now - seen.at > DRAFT_BELL_STALE_MS) { draftBellSeen[division] = { maxId, at: now }; return; }
+    seen.at = now;
+    if (maxId > seen.maxId) { seen.maxId = maxId; playDraftBell(); } // several picks at once = one ding
+  } catch (e) { console.warn('draft bell', e); }
+}
+
+function updateDraftBellToggle() {
+  const b = document.getElementById('draft-bell-toggle');
+  if (!b) return;
+  const muted = isDraftBellMuted();
+  b.textContent = muted ? '\uD83D\uDD07' : '\uD83D\uDD0A';
+  b.title = muted ? 'Pick bell is muted. Tap to turn it on' : 'Pick bell is on. Tap to mute';
+  b.setAttribute('aria-label', b.title);
+}
+document.addEventListener('click', (e) => {
+  const b = e.target && e.target.closest && e.target.closest('#draft-bell-toggle');
+  if (!b) return;
+  const wasMuted = isDraftBellMuted();
+  try { localStorage.setItem(DRAFT_BELL_MUTE_KEY, wasMuted ? '0' : '1'); } catch (err) {}
+  updateDraftBellToggle();
+  if (wasMuted) { unlockDraftBell(); playDraftBell(true); }
+});
+document.addEventListener('DOMContentLoaded', updateDraftBellToggle);
+if (document.readyState !== 'loading') updateDraftBellToggle();
+
+
 // Wire into commissioner render
 const _origRenderCommFO = typeof renderCommissioner === 'function' ? renderCommissioner : null;
 
@@ -5322,6 +5435,7 @@ async function renderDraft() {
     ? (document.getElementById('draft-div-select')?.value || myDiv)
     : myDiv).toLowerCase();
   const focus = await loadDraftState(focusDiv);
+  checkDraftBell(focusDiv, focus.picks);
   let takenNow;
   try { takenNow = await loadDraftTaken(focusDiv, focus.picks); }
   catch (e) { console.warn(e); takenNow = new Set((focus.picks || []).map(p => (p.wrestler || '').toLowerCase().trim())); }

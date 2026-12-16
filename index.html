@@ -366,7 +366,7 @@
       <section id="tab-draft" class="tab-content hidden">
         <div class="mb-6">
           <h2 class="text-xl font-bold mb-1">Draft Room</h2>
-          <p class="text-sm text-gray-400">You only see <strong>your division</strong>. When it is your turn: <strong>tap a wrestler</strong> → <strong>Submit Pick</strong> → confirm. Desktop can also drag onto the gold box. Draft order is set and locked by the commissioner’s Draft Fight. <strong>Keep this Draft tab open</strong> — if you are not in the draft room when you are on the clock (about 15 seconds away), the system autopicks for you: your autopick list first, otherwise best available by last season’s points.</p>
+          <p class="text-sm text-gray-400">You only see <strong>your division</strong>. When it is your turn: <strong>tap a wrestler</strong> → <strong>Submit Pick</strong> → confirm. Desktop can also drag onto the gold box. Draft order is set and locked by the commissioner’s Draft Fight. <strong>Keep this Draft tab open</strong> — if you are not in the draft room when you are on the clock (about 15 seconds away), the system autopicks for you: your Target List first, otherwise best available by last season’s points.</p>
         </div>
 
         <div id="draft-status-bar" class="bg-aew-card rounded-xl border border-gray-800 p-4 mb-6">
@@ -431,19 +431,19 @@
           </div>
           <div id="draft-order-display" class="text-sm text-gray-400"></div>
           <div class="mt-4 border-t border-gray-700 pt-3">
-            <h4 class="text-sm font-semibold mb-2">All Autopick Lists</h4>
+            <h4 class="text-sm font-semibold mb-2">All Target Lists</h4>
             <div id="draft-autopick-viewer" class="text-sm space-y-2 max-h-64 overflow-y-auto">
               <p class="text-gray-500">Loading...</p>
             </div>
           </div>
         </div>
 
-        <!-- Autopick list -->
+        <!-- Target list (stored as the autopick list) -->
         <div class="bg-aew-card rounded-xl border border-gray-800 p-4 mb-6">
-          <h3 class="font-semibold mb-2">Your Autopick List</h3>
-          <p class="text-xs text-gray-500 mb-2">Ranked highest to lowest. If you miss your turn, the system picks the highest available name on this list.</p>
+          <h3 class="font-semibold mb-2">Your Target List</h3>
+          <p class="text-xs text-gray-500 mb-2">Ranked highest to lowest. Tap <strong class="text-red-400">Target</strong> on any wrestler in the Draft pool below to add him to the bottom (saved automatically), or type one name per line and press Save. If you miss your turn, the system picks the highest available name on this list.</p>
           <textarea id="autopick-list" rows="6" class="w-full bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm font-mono" placeholder="One wrestler per line, best first"></textarea>
-          <button id="save-autopick" class="mt-2 bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded-lg text-sm font-bold">Save Autopick List</button>
+          <button id="save-autopick" class="mt-2 bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded-lg text-sm font-bold">Save Target List</button>
           <p id="autopick-msg" class="text-sm mt-2"></p>
         </div>
 

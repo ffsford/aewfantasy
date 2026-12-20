@@ -2428,6 +2428,7 @@ function waiverOpenSpots() {
 
 function renderWaiver() {
   updateWaiverNextRun();
+  loadWaiverSchedule();
   const container = document.getElementById('available-wrestlers');
   if (!container) return;
   if (waiverClaimsOwner !== currentUser) { waiverClaimsOwner = currentUser; waiverClaimsDirty = false; }
@@ -2582,20 +2583,68 @@ async function clearAllWaiverClaims() {
 }
 
 // ---------- Next automatic run: always shown in Eastern time ----------
-function waiverNextRunInfo(now = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-    .formatToParts(now).reduce((o, p) => (o[p.type] = p.value, o), {});
-  const h = parseInt(parts.hour, 10) % 24, m = parseInt(parts.minute, 10);
-  const today = h < 3;
-  // minutes until 3:00 AM ET (ET offset is whole hours, so minute math is exact)
-  let mins = today ? (3 - h) * 60 - m : (24 - h + 3) * 60 - m;
-  if (mins <= 0) mins += 24 * 60;
-  return { today, mins };
+// Schedule comes from the server (waiver_next_run): on/off + skipped days set by the commissioner.
+const WAIVER_DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WAIVER_DAY_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+let waiverSchedule = null; // { enabled, skip_days, next_run_at, paused_reason }
+
+function waiverSkipDays() {
+  const d = waiverSchedule && Array.isArray(waiverSchedule.skip_days) ? waiverSchedule.skip_days : [3, 6];
+  return d.map(Number).filter(n => n >= 0 && n <= 6).sort((a, b) => a - b);
+}
+function waiverJoinDays(days, long) {
+  const names = days.map(d => (long ? WAIVER_DAY_LONG : WAIVER_DAY_SHORT)[d]);
+  if (names.length <= 1) return names.join('');
+  return names.slice(0, -1).join(', ') + ' & ' + names[names.length - 1];
+}
+function waiverEtParts(d) {
+  return new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit' })
+    .formatToParts(d).reduce((o, p) => (o[p.type] = p.value, o), {});
+}
+// Local fallback if the server schedule can't be loaded: next 3:00 AM ET not on a skipped day.
+function waiverLocalNextRun(now = new Date()) {
+  const skip = waiverSkipDays();
+  if (skip.length >= 7) return null;
+  for (let i = 0; i <= 14; i++) {
+    const probe = new Date(now.getTime() + i * 86400000);
+    const p = waiverEtParts(probe);
+    const dow = WAIVER_DAY_SHORT.indexOf(p.weekday);
+    const h = parseInt(p.hour, 10) % 24;
+    if (i === 0 && h >= 3) continue;
+    if (skip.includes((dow + 6) % 7)) continue; // run at 3 AM ET belongs to the previous night's show day
+    return { weekday: p.weekday, month: p.month, day: parseInt(p.day, 10), offsetDays: i, beforeThree: h < 3 };
+  }
+  return null;
 }
 function waiverNextRunText() {
-  const { today, mins } = waiverNextRunInfo();
-  const hh = Math.floor(mins / 60), mm = mins % 60;
-  return 'Next waivers run: ' + (today ? 'Today' : 'Tomorrow') + ' at 3:00 AM ET (in ' + hh + 'h ' + String(mm).padStart(2, '0') + 'm)';
+  const s = waiverSchedule;
+  if (s && s.enabled === false) return 'Automatic waivers are currently paused by the commissioner.';
+  const skip = waiverSkipDays();
+  if (s && (s.paused_reason === 'all_days_skipped' || skip.length >= 7)) return 'Automatic waivers are on, but every day is currently set to skip.';
+  let label = null, rel = '';
+  if (s && s.next_run_at) {
+    const next = new Date(s.next_run_at);
+    const p = waiverEtParts(next);
+    const nowP = waiverEtParts(new Date());
+    const sameDay = p.year === nowP.year && p.month === nowP.month && p.day === nowP.day;
+    const mins = Math.max(0, Math.round((next.getTime() - Date.now()) / 60000));
+    label = p.weekday + ', ' + p.month + ' ' + parseInt(p.day, 10);
+    rel = sameDay ? ' (today, in ' : mins < 24 * 60 ? ' (tomorrow, in ' : ' (in ';
+    rel += Math.floor(mins / 60) + 'h ' + String(mins % 60).padStart(2, '0') + 'm)';
+  } else {
+    const l = waiverLocalNextRun();
+    if (!l) return 'Automatic waivers are on, but every day is currently set to skip.';
+    label = l.weekday + ', ' + l.month + ' ' + l.day;
+  }
+  return 'Next waivers run: ' + label + ' at 3:00 AM ET' + rel + (skip.length ? ' (skipping ' + waiverJoinDays(skip, false) + (skip.length > 1 ? ' nights' : ' night') + ')' : '');
+}
+async function loadWaiverSchedule() {
+  try {
+    const { data: res, error } = await window.supabaseClient.rpc('waiver_next_run', {});
+    if (!error && res && typeof res === 'object' && 'enabled' in res) waiverSchedule = res;
+  } catch (e) {}
+  updateWaiverNextRun();
+  renderWaiverScheduleControls();
 }
 function updateWaiverNextRun() {
   const txt = waiverNextRunText();
@@ -2604,7 +2653,75 @@ function updateWaiverNextRun() {
   const b = document.getElementById('waiver-deadline-status');
   if (b) b.textContent = txt;
 }
-setInterval(() => { try { updateWaiverNextRun(); } catch (e) {} }, 30000);
+setInterval(() => { try { if (currentUser) loadWaiverSchedule(); else updateWaiverNextRun(); } catch (e) {} }, 60000);
+
+// ---------- Commissioner: Automatic Waivers Schedule ----------
+let waiverSchedDraft = null; // { enabled, skip: number[] }
+function waiverSchedCurrent() {
+  return { enabled: !(waiverSchedule && waiverSchedule.enabled === false), skip: waiverSkipDays() };
+}
+function renderWaiverScheduleControls() {
+  const days = document.getElementById('waiver-sched-days');
+  const toggle = document.getElementById('waiver-sched-toggle');
+  if (!days || !toggle) return;
+  if (!waiverSchedDraft) waiverSchedDraft = waiverSchedCurrent();
+  const d = waiverSchedDraft;
+  toggle.textContent = d.enabled ? 'ON' : 'PAUSED';
+  toggle.setAttribute('aria-checked', d.enabled ? 'true' : 'false');
+  toggle.className = 'px-4 py-1.5 rounded-full text-sm font-bold ' + (d.enabled ? 'bg-green-700 text-white' : 'bg-gray-600 text-gray-200');
+  days.innerHTML = WAIVER_DAY_SHORT.map((n, i) => {
+    const runs = !d.skip.includes(i);
+    return '<button type="button" data-waiver-day="' + i + '" aria-pressed="' + runs + '" title="' + (runs ? 'Runs' : 'Skipped') + '" class="px-3 py-2 rounded-lg text-sm font-bold border ' +
+      (runs ? 'bg-aew-gold text-black border-aew-gold' : 'bg-black text-gray-500 border-gray-700 line-through') + '">' + n +
+      '<span class="block text-[10px] font-normal no-underline" style="text-decoration:none">' + (runs ? 'Runs' : 'Skipped') + '</span></button>';
+  }).join('');
+  const ro = !isCommissioner();
+  toggle.disabled = ro;
+  const save = document.getElementById('waiver-sched-save');
+  if (save) save.disabled = ro;
+  days.querySelectorAll('button').forEach(b => { b.disabled = ro; });
+}
+function setWaiverSchedStatus(msg, ok) {
+  const el = document.getElementById('waiver-sched-status');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.className = 'mt-2 text-sm ' + (ok === false ? 'text-red-400' : ok === true ? 'text-green-400' : 'text-gray-400');
+}
+async function saveWaiverSchedule() {
+  if (!isCommissioner()) { setWaiverSchedStatus('Only the commissioner can change the waiver schedule.', false); return; }
+  if (!waiverSchedDraft) waiverSchedDraft = waiverSchedCurrent();
+  const d = waiverSchedDraft;
+  setWaiverSchedStatus('Saving...', null);
+  try {
+    const { data: res, error } = await window.supabaseClient.rpc('set_waiver_schedule', { p_token: getSessionToken(), p_enabled: d.enabled, p_skip_days: d.skip });
+    if (error) throw error;
+    if (!res || !res.ok) throw new Error((res && res.message) || 'Could not save the waiver schedule.');
+    waiverSchedule = { enabled: res.enabled, skip_days: res.skip_days, next_run_at: res.next_run_at, paused_reason: res.paused_reason };
+    waiverSchedDraft = waiverSchedCurrent();
+    updateWaiverNextRun();
+    renderWaiverScheduleControls();
+    const skip = waiverSkipDays();
+    setWaiverSchedStatus('Saved. Automatic waivers are ' + (waiverSchedule.enabled ? 'ON' : 'PAUSED') + (skip.length ? '; skipped days: ' + waiverJoinDays(skip, true) : '; runs every day') + '.', true);
+  } catch (e) {
+    setWaiverSchedStatus('Save failed: ' + (e.message || e), false);
+  }
+}
+document.addEventListener('click', (ev) => {
+  const t = ev.target.closest && ev.target.closest('#waiver-sched-toggle, #waiver-sched-days button, #waiver-sched-save');
+  if (!t || !isCommissioner()) return;
+  if (!waiverSchedDraft) waiverSchedDraft = waiverSchedCurrent();
+  if (t.id === 'waiver-sched-toggle') {
+    waiverSchedDraft.enabled = !waiverSchedDraft.enabled;
+    renderWaiverScheduleControls(); setWaiverSchedStatus('Not saved yet. Click Save Waiver Schedule.', null);
+  } else if (t.id === 'waiver-sched-save') {
+    saveWaiverSchedule();
+  } else if (t.dataset && t.dataset.waiverDay !== undefined) {
+    const i = parseInt(t.dataset.waiverDay, 10);
+    waiverSchedDraft.skip = waiverSchedDraft.skip.includes(i) ? waiverSchedDraft.skip.filter(x => x !== i) : waiverSchedDraft.skip.concat([i]).sort((a, b) => a - b);
+    renderWaiverScheduleControls(); setWaiverSchedStatus('Not saved yet. Click Save Waiver Schedule.', null);
+  }
+});
+
 
 async function renderWaiverReportsInto(el) {
   if (!el) return;
@@ -2655,6 +2772,7 @@ function renderScoringTable() {
 }
 
 function renderCommissioner() {
+  if (typeof loadWaiverSchedule === 'function') { loadWaiverSchedule(); }
   try { fillDivisionSetupForm(); } catch (e) {}
   try { renderSeasonLineup(); } catch (e) { console.warn(e); }
   try { fillNewSeasonForm(); } catch (e) { console.warn(e); }

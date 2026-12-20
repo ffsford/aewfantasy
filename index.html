@@ -246,7 +246,7 @@
         <div id="tx-waivers-panel">
           <div id="waiver-next-run" class="mb-4 p-3 rounded-xl border border-aew-gold/40 bg-aew-gold/10">
             <p id="waiver-next-run-text" class="text-aew-gold font-semibold text-sm">Next waivers run: 3:00 AM ET</p>
-            <p id="waiver-next-run-sub" class="text-xs text-gray-400 mt-1">Waivers run every night at 3:00 AM Eastern. Claims stay open all day and reopen right after each run.</p>
+            <p id="waiver-next-run-sub" class="text-xs text-gray-400 mt-1">Automatic waivers run at 3:00 AM Eastern, except after skipped show nights (Wednesday &amp; Saturday nights by default, so no run at 3:00 AM ET Thursday or Sunday). You can submit or edit claims any day, even on skipped days; they run at the next scheduled 3:00 AM ET run.</p>
           </div>
           <div id="fo-waiver-status" class="hidden mb-4 p-3 rounded-xl border border-aew-gold/40 bg-aew-gold/10">
             <!-- Filled by JS when user holds a relevant FO -->
@@ -774,6 +774,21 @@
           <h3 class="font-bold mb-3">Nightly Waivers</h3>
           <p class="text-xs text-gray-500 mb-3">Waivers run automatically every night at <strong class="text-gray-300">3:00 AM Eastern</strong>. There is no deadline to set; claims stay open all day.</p>
           <div id="waiver-deadline-status" class="text-sm text-gray-300">Next waivers run: 3:00 AM ET</div>
+        </div>
+
+        <!-- Automatic Waivers Schedule (commissioner) -->
+        <div id="waiver-schedule-card" class="bg-aew-card rounded-xl border border-gray-800 p-4 mt-4">
+          <h3 class="font-bold mb-1">Automatic Waivers Schedule</h3>
+          <p class="text-xs text-gray-500 mb-3">Turn the automatic 3:00 AM Eastern waiver run on or off, and choose which days it runs. Change the days if AEW moves its shows.</p>
+          <div class="flex items-center gap-3 mb-3 flex-wrap">
+            <span class="text-sm text-gray-300">Automatic nightly waivers (3:00 AM ET):</span>
+            <button id="waiver-sched-toggle" type="button" role="switch" aria-checked="true" class="px-4 py-1.5 rounded-full text-sm font-bold bg-green-700 text-white">ON</button>
+          </div>
+          <p class="text-sm text-gray-300 mb-2">Days waivers <strong>run</strong> (tap a day to switch it between run and skip):</p>
+          <div id="waiver-sched-days" class="flex flex-wrap gap-2 mb-2"></div>
+          <p class="text-xs text-gray-500 mb-3">Unchecked show days skip that night's 3:00 AM ET run (e.g., skipping Wed skips Thu 3:00 AM ET; skipping Sat skips Sun 3:00 AM ET). Wed &amp; Sat are unchecked by default for Dynamite &amp; Collision.</p>
+          <button id="waiver-sched-save" type="button" class="bg-aew-red hover:bg-red-700 px-6 py-2 rounded-lg font-bold text-sm">Save Waiver Schedule</button>
+          <div id="waiver-sched-status" class="mt-2 text-sm"></div>
         </div>
 
 <div class="bg-aew-card rounded-xl border border-aew-gold/40 p-4 mt-4">

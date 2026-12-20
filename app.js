@@ -2586,7 +2586,7 @@ function waiverLocalNextRun(now = new Date()) {
     const dow = WAIVER_DAY_SHORT.indexOf(p.weekday);
     const h = parseInt(p.hour, 10) % 24;
     if (i === 0 && h >= 3) continue;
-    if (skip.includes(dow)) continue;
+    if (skip.includes((dow + 6) % 7)) continue; // run at 3 AM ET belongs to the previous night's show day
     return { weekday: p.weekday, month: p.month, day: parseInt(p.day, 10), offsetDays: i, beforeThree: h < 3 };
   }
   return null;
@@ -2611,7 +2611,7 @@ function waiverNextRunText() {
     if (!l) return 'Automatic waivers are on, but every day is currently set to skip.';
     label = l.weekday + ', ' + l.month + ' ' + l.day;
   }
-  return 'Next waivers run: ' + label + ' at 3:00 AM ET' + rel + (skip.length ? ' (skipping ' + waiverJoinDays(skip, false) + ')' : '');
+  return 'Next waivers run: ' + label + ' at 3:00 AM ET' + rel + (skip.length ? ' (skipping ' + waiverJoinDays(skip, false) + (skip.length > 1 ? ' nights' : ' night') + ')' : '');
 }
 async function loadWaiverSchedule() {
   try {

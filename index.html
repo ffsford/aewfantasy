@@ -246,7 +246,7 @@
         <div id="tx-waivers-panel">
           <div id="waiver-next-run" class="mb-4 p-3 rounded-xl border border-aew-gold/40 bg-aew-gold/10">
             <p id="waiver-next-run-text" class="text-aew-gold font-semibold text-sm">Next waivers run: 3:00 AM ET</p>
-            <p id="waiver-next-run-sub" class="text-xs text-gray-400 mt-1">Automatic waivers run at 3:00 AM Eastern, except on skipped show days (Wednesday &amp; Saturday by default). You can submit or edit claims any day, even on skipped days; they run at the next scheduled 3:00 AM ET run.</p>
+            <p id="waiver-next-run-sub" class="text-xs text-gray-400 mt-1">Automatic waivers run at 3:00 AM Eastern, except after skipped show nights (Wednesday &amp; Saturday nights by default, so no run at 3:00 AM ET Thursday or Sunday). You can submit or edit claims any day, even on skipped days; they run at the next scheduled 3:00 AM ET run.</p>
           </div>
           <div id="fo-waiver-status" class="hidden mb-4 p-3 rounded-xl border border-aew-gold/40 bg-aew-gold/10">
             <!-- Filled by JS when user holds a relevant FO -->
@@ -786,7 +786,7 @@
           </div>
           <p class="text-sm text-gray-300 mb-2">Days waivers <strong>run</strong> (tap a day to switch it between run and skip):</p>
           <div id="waiver-sched-days" class="flex flex-wrap gap-2 mb-2"></div>
-          <p class="text-xs text-gray-500 mb-3">Unchecked days are skipped — Wed &amp; Sat skipped by default for Dynamite &amp; Collision.</p>
+          <p class="text-xs text-gray-500 mb-3">Unchecked show days skip that night's 3:00 AM ET run (e.g., skipping Wed skips Thu 3:00 AM ET; skipping Sat skips Sun 3:00 AM ET). Wed &amp; Sat are unchecked by default for Dynamite &amp; Collision.</p>
           <button id="waiver-sched-save" type="button" class="bg-aew-red hover:bg-red-700 px-6 py-2 rounded-lg font-bold text-sm">Save Waiver Schedule</button>
           <div id="waiver-sched-status" class="mt-2 text-sm"></div>
         </div>

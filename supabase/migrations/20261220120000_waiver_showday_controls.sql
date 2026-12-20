@@ -3,7 +3,9 @@
 --
 -- Settings (public.settings, text values; defaults apply when the key is missing):
 --   waivers_enabled    'true' | 'false'         default 'true'
---   waivers_skip_days  comma list, 0=Sun..6=Sat  default '3,6' (Wednesday & Saturday, Dynamite & Collision)
+--   waivers_skip_days  comma list of SHOW NIGHTS, 0=Sun..6=Sat  default '3,6' (Wed & Sat nights).
+--                      A show night's run happens at 3:00 AM ET the NEXT morning, so skipping Wed
+--                      skips Thursday 3:00 AM ET, and skipping Sat skips Sunday 3:00 AM ET.
 --
 -- set_waiver_schedule(p_token, p_enabled, p_skip_days)  commissioner only (session token).
 -- run_scheduled_waivers(p_now)  + unchanged no-arg run_scheduled_waivers() used by pg_cron: skips when paused
@@ -57,7 +59,7 @@ begin
     for i in 0..14 loop
       v_day := v_et::date + i;
       v_cand := v_day::timestamp + interval '3 hours';
-      if v_cand > v_et and not (extract(dow from v_day)::int = any (v_skip)) then
+      if v_cand > v_et and not (extract(dow from (v_day - 1))::int = any (v_skip)) then
         v_next := v_cand at time zone 'America/New_York';
         exit;
       end if;
@@ -80,7 +82,8 @@ declare
   v_now timestamptz := coalesce(p_now, clock_timestamp());
   v_et timestamp := v_now at time zone 'America/New_York';
   s jsonb;
-  v_dow int := extract(dow from v_et)::int;
+  -- A 3:00 AM ET run belongs to the previous evening's show night (3 AM ET = midnight PT).
+  v_dow int := extract(dow from (v_et::date - 1))::int;
 begin
   -- Only gate the scheduled hour; outside it, keep the old "not_3am_et" answer.
   if extract(hour from v_et) = 3 then

@@ -427,8 +427,10 @@
         <!-- Target list (stored as the autopick list) -->
         <div class="bg-aew-card rounded-xl border border-gray-800 p-4 mb-6">
           <h3 class="font-semibold mb-2">Your Target List</h3>
-          <p class="text-xs text-gray-500 mb-2">Ranked highest to lowest. Tap <strong class="text-red-400">Target</strong> on any wrestler in the Draft pool below to add him to the bottom (saved automatically), or type one name per line and press Save. If you miss your turn, the system picks the highest available name on this list.</p>
-          <textarea id="autopick-list" rows="6" class="w-full bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm font-mono" placeholder="One wrestler per line, best first"></textarea>
+          <p class="text-xs text-gray-500 mb-2">Ranked highest to lowest. Tap <strong class="text-red-400">Target</strong> on any wrestler in the Draft pool below to add him to the bottom (saved automatically). Use &#9650; &#9660; (or drag on a computer) to change the order, and &#10005; to remove. Changes save automatically. If you miss your turn, the system picks the highest available name on this list.</p>
+          <div id="target-list-visual" class="space-y-1.5"></div>
+          <!-- Hidden backing store: same one-name-per-line text the Save button has always read, so the saved list format is unchanged. -->
+          <textarea id="autopick-list" class="hidden" aria-hidden="true" tabindex="-1"></textarea>
           <button id="save-autopick" class="mt-2 bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded-lg text-sm font-bold">Save Target List</button>
           <p id="autopick-msg" class="text-sm mt-2"></p>
         </div>

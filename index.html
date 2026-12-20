@@ -520,19 +520,34 @@
           <div id="season-lineup-list" class="space-y-2 mb-3 text-sm"></div>
           <button type="button" id="season-lineup-save" class="bg-aew-gold text-black font-bold px-5 py-2 rounded-lg text-sm mb-4">Save Lineup</button>
           <div class="border-t border-gray-800 pt-3">
-            <p class="text-xs text-gray-400 mb-2">Add a new team / owner</p>
+            <p class="text-xs font-semibold text-gray-300 mb-2">Add a new team / owner</p>
             <div class="flex flex-wrap gap-2 items-end">
-              <input id="season-add-name" type="text" maxlength="40" placeholder="Owner name" class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm" />
-              <input id="season-add-pin" type="text" maxlength="10" placeholder="Starting PIN" class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm w-32" />
-              <select id="season-add-div" class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm"></select>
+              <label class="flex flex-col gap-1 text-xs text-gray-400">
+                Owner name
+                <input id="season-add-name" name="aew-add-owner-name" type="text" maxlength="40" placeholder="e.g. Vinny" autocomplete="off" data-lpignore="true" data-1p-ignore class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm text-white" />
+              </label>
+              <label class="flex flex-col gap-1 text-xs text-gray-400">
+                Starting PIN (4–10, no spaces)
+                <input id="season-add-pin" name="aew-add-starting-pin" type="text" maxlength="10" placeholder="e.g. vinny26" autocomplete="off" data-lpignore="true" data-1p-ignore class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm text-white w-44" />
+              </label>
+              <label class="flex flex-col gap-1 text-xs text-gray-400">
+                Division
+                <select id="season-add-div" class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm text-white"></select>
+              </label>
               <button type="button" id="season-add-btn" class="bg-gray-700 hover:bg-gray-600 font-bold px-4 py-2 rounded-lg text-sm">Add Team</button>
             </div>
           </div>
           <div class="mt-4 pt-3 border-t border-gray-800">
-            <p class="text-xs text-gray-400 mb-2">Reset a team&apos;s PIN (forgotten PIN). Nobody can look PINs up, so this is the only way back in.</p>
-            <div class="flex flex-wrap gap-2 items-center">
-              <select id="reset-pin-team" class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm"></select>
-              <input id="reset-pin-new" type="text" maxlength="10" placeholder="New PIN" class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm w-32" />
+            <p class="text-xs font-semibold text-gray-300 mb-2">Reset an existing team&apos;s PIN (forgotten PIN)</p>
+            <div class="flex flex-wrap gap-2 items-end">
+              <label class="flex flex-col gap-1 text-xs text-gray-400">
+                Existing team
+                <select id="reset-pin-team" class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm text-white"></select>
+              </label>
+              <label class="flex flex-col gap-1 text-xs text-gray-400">
+                New PIN (4–10, no spaces)
+                <input id="reset-pin-new" name="aew-reset-pin-new" type="text" maxlength="10" placeholder="New PIN" autocomplete="off" data-lpignore="true" data-1p-ignore class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm text-white w-44" />
+              </label>
               <button type="button" id="reset-pin-btn" class="bg-gray-700 hover:bg-gray-600 font-bold px-4 py-2 rounded-lg text-sm">Reset PIN</button>
             </div>
             <p id="reset-pin-msg" class="text-sm mt-2"></p>

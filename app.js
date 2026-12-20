@@ -4584,7 +4584,82 @@ function refreshTargetButtons() {
     b.className = 'draft-target-btn ' + targetBtnClass(t);
     b.setAttribute('aria-pressed', String(t));
   });
+  renderTargetListVisual();
 }
+// ----- Visual Target List (tiles with photo + points, waiver-style move controls) -----
+// Shows the same lines as the hidden #autopick-list textbox, in the same order. Every
+// change writes the textbox back (one name per line, best first) and saves through the
+// same saveAutopickList() path, so the stored format in draft_autopicks.ranked is unchanged.
+let targetListTaken = new Set(); // drafted wrestlers in this owner's division (shown as "Drafted")
+function targetListCanEdit() { return !!currentUser && !isReadOnlyViewer(); }
+function setTargetLines(lines) {
+  const ta = document.getElementById('autopick-list');
+  if (ta) ta.value = lines.join('\n');
+}
+function targetListTileHtml(name, i, n, canEdit) {
+  const nm = escHtml(name);
+  let pts = 0;
+  try { pts = getDraftPts(name) || 0; } catch (e) { pts = 0; }
+  const drafted = targetListTaken.has(targetKey(name));
+  const btn = 'px-2 py-1 text-xs bg-gray-800 hover:bg-gray-700 rounded disabled:opacity-30 disabled:cursor-default';
+  const controls = canEdit ? '<div class="flex items-center gap-1 shrink-0">' +
+      '<button type="button" class="target-move ' + btn + '" data-idx="' + i + '" data-dir="-1" ' + (i === 0 ? 'disabled' : '') + ' aria-label="Move ' + nm + ' up" title="Move up">&#9650;</button>' +
+      '<button type="button" class="target-move ' + btn + '" data-idx="' + i + '" data-dir="1" ' + (i === n - 1 ? 'disabled' : '') + ' aria-label="Move ' + nm + ' down" title="Move down">&#9660;</button>' +
+      '<button type="button" class="target-remove px-2 py-1 text-sm text-red-400 font-bold border border-red-800 rounded hover:bg-red-900/30" data-idx="' + i + '" aria-label="Remove ' + nm + ' from Your Target List" title="Remove">&#10005;</button>' +
+    '</div>' : '';
+  let pic = '';
+  try { pic = portraitHtml(name, 'h-9 w-9'); } catch (e) { pic = ''; }
+  return '<div class="target-item flex items-center gap-2 px-1.5 py-1 rounded bg-black/50 border border-gray-800 min-w-0 ' + (canEdit ? 'sm:cursor-grab' : '') + '" data-idx="' + i + '">' +
+    (canEdit ? '<span class="hidden sm:inline text-gray-500 leading-none select-none" title="Drag to reorder">&#10303;</span>' : '') +
+    '<span class="shrink-0 min-w-[2rem] text-center text-[11px] font-bold text-aew-gold bg-aew-gold/10 border border-aew-gold/30 rounded px-1 py-0.5">#' + (i + 1) + '</span>' +
+    pic +
+    '<div class="min-w-0 flex-1 leading-tight">' +
+      '<span class="truncate block text-[13px] font-medium" title="' + nm + '">' + nm + (drafted ? ' <span class="text-[10px] text-gray-500 italic">(Drafted)</span>' : '') + '</span>' +
+      '<span class="truncate block text-[10px] text-gray-500"><span class="hidden sm:inline">Total Points Scored </span>Last Season: <span class="font-mono text-gray-300">' + pts + '</span></span>' +
+    '</div>' +
+    controls +
+  '</div>';
+}
+function renderTargetListVisual() {
+  const el = document.getElementById('target-list-visual');
+  if (!el) return;
+  const lines = getTargetLines();
+  const canEdit = targetListCanEdit();
+  if (!lines.length) {
+    el.innerHTML = '<p class="text-sm text-gray-500 text-center py-4 border border-dashed border-gray-800 rounded-lg">No targets yet &mdash; tap <strong class="text-red-400">Target</strong> on wrestlers in the pool below to build your list.</p>';
+    return;
+  }
+  el.innerHTML = (canEdit && lines.length > 1 ? '<p class="text-[11px] text-gray-500 mb-1">Use &#9650; &#9660; to move. On a computer you can also drag a wrestler onto another.</p>' : '') +
+    lines.map((w, i) => targetListTileHtml(w, i, lines.length, canEdit)).join('');
+  if (!canEdit) return;
+  const commit = (lines2) => { setTargetLines(lines2); refreshTargetButtons(); queueTargetSave(); };
+  el.querySelectorAll('.target-move').forEach(b => b.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (guardReadOnly('change a target list')) return;
+    const cur = getTargetLines();
+    const i = parseInt(b.dataset.idx, 10), j = i + parseInt(b.dataset.dir, 10);
+    if (isNaN(i) || j < 0 || j >= cur.length) return;
+    moveArrayItem(cur, i, j);
+    commit(cur);
+  }));
+  el.querySelectorAll('.target-remove').forEach(b => b.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (guardReadOnly('change a target list')) return;
+    const cur = getTargetLines();
+    const i = parseInt(b.dataset.idx, 10);
+    if (isNaN(i) || i < 0 || i >= cur.length) return;
+    cur.splice(i, 1);
+    commit(cur);
+  }));
+  wireReorderList(el, '.target-item', (from, to) => {
+    if (guardReadOnly('change a target list')) return;
+    const cur = getTargetLines();
+    if (from < 0 || to < 0 || from >= cur.length || to >= cur.length) return;
+    moveArrayItem(cur, from, to);
+    commit(cur);
+  });
+}
+
 let targetSaveChain = Promise.resolve();
 function queueTargetSave() {
   // Saves run one after another; each reads the textbox when it runs, so the last one wins.
@@ -5249,6 +5324,7 @@ async function renderDraft() {
   let takenNow;
   try { takenNow = await loadDraftTaken(focusDiv, focus.picks); }
   catch (e) { console.warn(e); takenNow = new Set((focus.picks || []).map(p => (p.wrestler || '').toLowerCase().trim())); }
+  targetListTaken = new Set(takenNow);
 
   // Status bar
   const d = focus.draft;

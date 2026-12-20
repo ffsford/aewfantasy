@@ -1410,7 +1410,7 @@ async function renameWrestlerEverywhere(fromName, toName) {
 
   // claims ranked lists
   try {
-    const { data: claims } = await sb.from('claims').select('pin, ranked, drop, drops');
+    const { data: claims } = await sb.from('claims').select('*');
     for (const c of claims || []) {
       let ranked = c.ranked || [];
       let changed = false;
@@ -1421,6 +1421,16 @@ async function renameWrestlerEverywhere(fromName, toName) {
       let drop = c.drop;
       if (drop && drop.toLowerCase() === fromLower) { drop = toName; changed = true; }
       if (changed) await sb.from('claims').update({ ranked, drop }).eq('pin', c.pin);
+      if (Array.isArray(c.pairs)) {
+        let pc = false;
+        const pairs = c.pairs.map(x => {
+          const y = { ...x };
+          if ((y.add || '').toLowerCase() === fromLower) { y.add = toName; pc = true; }
+          if (y.drop && y.drop.toLowerCase() === fromLower) { y.drop = toName; pc = true; }
+          return y;
+        });
+        if (pc) await sb.from('claims').update({ pairs }).eq('pin', c.pin);
+      }
     }
   } catch (e) {}
 
@@ -1477,12 +1487,16 @@ async function deleteWrestlerEverywhere(name) {
 
   // claims
   try {
-    const { data: claims } = await sb.from('claims').select('pin, ranked, drop, drops');
+    const { data: claims } = await sb.from('claims').select('*');
     for (const c of claims || []) {
       let ranked = (c.ranked || []).filter(w => (w || '').toLowerCase() !== lower);
       let drop = c.drop && c.drop.toLowerCase() === lower ? null : c.drop;
       if (ranked.length !== (c.ranked || []).length || drop !== c.drop) {
         await sb.from('claims').update({ ranked, drop }).eq('pin', c.pin);
+      }
+      if (Array.isArray(c.pairs)) {
+        const pairs = c.pairs.filter(x => (x.add || '').toLowerCase() !== lower).map(x => (x.drop && x.drop.toLowerCase() === lower) ? { ...x, drop: null } : x);
+        if (JSON.stringify(pairs) !== JSON.stringify(c.pairs)) await sb.from('claims').update({ pairs }).eq('pin', c.pin);
       }
     }
   } catch (e) {}
@@ -1608,6 +1622,7 @@ async function loadAllData() {
       ranked: c.ranked || [],
       drop: c.drop || null,
       drops: c.drops || (c.drop ? [c.drop] : []),
+      pairs: Array.isArray(c.pairs) ? c.pairs : null,
       submittedAt: c.submitted_at
     };
   });
@@ -2361,310 +2376,231 @@ function getAvailableWrestlers(division = null) {
   });
 }
 
+// ---------- Real waiver claims (ranked add/drop pairs, saved on the server) ----------
+// waiverClaims = [{ add, drop }] in priority order. drop '' / null = open roster spot.
+let waiverClaims = [];
+let waiverClaimsOwner = null;   // which team the in-memory list belongs to
+let waiverClaimsDirty = false;  // unsaved local edits (don't overwrite while saving)
+let waiverSaveChain = Promise.resolve();
+
+function waiverEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function waiverKey(n) { return String(n || '').toLowerCase().trim(); }
+
+function waiverPairsFromSaved(c) {
+  if (!c) return [];
+  if (Array.isArray(c.pairs)) return c.pairs.map(p => ({ add: p.add, drop: p.drop || '' })).filter(p => p.add);
+  // Old-format claim saved before the rebuild: pair by position.
+  const ranked = c.ranked || [];
+  const drops = Array.isArray(c.drops) ? c.drops : [];
+  return ranked.map((w, i) => ({ add: w, drop: drops.length === ranked.length ? (drops[i] || '') : (ranked.length === 1 ? (drops[0] || c.drop || '') : '') }));
+}
+
+function waiverOpenSpots() {
+  const u = data.users[currentUser];
+  if (!u) return 0;
+  return Math.max(0, (u.maxRoster || 8) - (u.roster || []).length);
+}
+
 function renderWaiver() {
-  updateWaiverDeadlineBanner();
-  const available = getAvailableWrestlers();
+  updateWaiverNextRun();
   const container = document.getElementById('available-wrestlers');
   if (!container) return;
+  if (waiverClaimsOwner !== currentUser) { waiverClaimsOwner = currentUser; waiverClaimsDirty = false; }
+  if (!waiverClaimsDirty) waiverClaims = waiverPairsFromSaved(data.claims[currentUser]);
 
+  const available = getAvailableWrestlers();
   if (available.length === 0) {
     container.innerHTML = '<p class="text-gray-500 text-sm p-4 text-center">No available wrestlers (upload master roster first)</p>';
   } else {
     container.innerHTML = available.map(w => {
       const pts = getWrestlerPts(w);
-      return `<div class="wrestler-chip px-2 py-2 rounded-lg text-sm border border-transparent hover:border-gray-600 flex items-center gap-2" data-name="${w}">
-        ${portraitHtml(w, 'h-24 w-24')}
-        <span class="flex-1 truncate">${w}</span>
-        <span class="text-gray-500 font-mono text-xs flex-shrink-0">${pts}</span>
-      </div>`;
+      const on = waiverClaims.some(c => waiverKey(c.add) === waiverKey(w));
+      return '<div class="wrestler-chip px-2 py-2 rounded-lg text-sm border ' + (on ? 'border-aew-gold/60 opacity-60' : 'border-transparent hover:border-gray-600') + ' flex items-center gap-2 cursor-pointer" data-name="' + waiverEsc(w) + '">' +
+        portraitHtml(w, 'h-24 w-24') +
+        '<span class="flex-1 truncate">' + waiverEsc(w) + '</span>' +
+        (on ? '<span class="text-aew-gold text-xs flex-shrink-0">Claimed</span>' : '') +
+        '<span class="text-gray-500 font-mono text-xs flex-shrink-0">' + pts + '</span>' +
+      '</div>';
     }).join('');
     container.querySelectorAll('.wrestler-chip').forEach(el => {
       el.addEventListener('click', () => {
+        if (!currentUser || isReadOnlyViewer()) return;
         const name = el.dataset.name;
-        if (typeof waiverDeadlinePassed === 'function' && waiverDeadlinePassed()) {
-          alert('Waiver deadline has passed. Claims are locked.');
-          return;
-        }
-        if (claimRanked.includes(name)) return;
-        const maxClaims = data.users[currentUser]?.maxRoster || 8;
-        if (claimRanked.length >= maxClaims) {
-          alert('You can claim up to ' + maxClaims + ' wrestlers (full roster). Remove one from your list to add another.');
-          return;
-        }
-        claimRanked.push(name);
-        if (!Array.isArray(claimDrops)) claimDrops = [];
-        claimDrops.push('');
+        if (waiverClaims.some(c => waiverKey(c.add) === waiverKey(name))) return;
+        if (waiverClaims.length >= 20) { alert('You can have up to 20 claims.'); return; }
+        // Default drop: open spot if the team has room, otherwise pick from roster.
+        waiverClaims.push({ add: name, drop: '' });
+        waiverClaimsDirty = true;
         renderClaimList();
+        renderWaiverAvailableMarks();
+        saveWaiverClaims();
       });
     });
   }
-
-  // Load saved claim ONLY if local draft is empty — never wipe in-progress picks
-  // (selecting a drop used to re-render and clear everything)
-  if (claimRanked.length === 0 && data.claims[currentUser]) {
-    const c = data.claims[currentUser];
-    claimRanked = [...(c.ranked || [])];
-    if (Array.isArray(c.drops) && c.drops.length) {
-      claimDrops = [...c.drops];
-      while (claimDrops.length < claimRanked.length) claimDrops.push(c.drop || '');
-    } else if (c.drop) {
-      claimDrops = claimRanked.map(() => c.drop);
-    } else {
-      claimDrops = claimRanked.map(() => '');
-    }
-  }
-  if (!Array.isArray(claimDrops)) claimDrops = [];
-  while (claimDrops.length < claimRanked.length) claimDrops.push('');
   renderClaimList();
-  
   renderWaiverFOStatus();
-
+  renderWaiverReportsPublic();
 }
 
-
-async function persistClaimRanked() {
-  if (!currentUser || isReadOnlyViewer()) return;
-  if (typeof waiverDeadlinePassed === 'function' && waiverDeadlinePassed()) {
-    alert('Waiver deadline has passed. Claims are locked.');
-    return;
-  }
-  try {
-    if (claimRanked.length === 0 && !claimDrops.filter(Boolean).length) {
-      await clearClaim(currentUser);
-      return;
-    }
-    const drops = (claimDrops || []).filter(Boolean);
-    await saveClaim(currentUser, [...claimRanked], drops[0] || null, drops);
-  } catch (e) {
-    console.warn('persistClaimRanked', e.message || e);
-  }
-}
-
-async function rescindEntireClaim() {
-  if (!currentUser || isReadOnlyViewer()) return;
-  if (typeof waiverDeadlinePassed === 'function' && waiverDeadlinePassed()) {
-    alert('Waiver deadline has passed. Claims are locked.');
-    return;
-  }
-  if (!claimRanked.length && !(claimDrops || []).filter(Boolean).length && !data.claims[currentUser]) {
-    alert('You do not have a saved claim.');
-    return;
-  }
-  if (!confirm('Rescind your entire waiver claim? All pickups and drops will be deleted.')) return;
-  claimRanked = [];
-  claimDrops = [];
-  try {
-    await clearClaim(currentUser);
-  } catch (e) {
-    alert('Could not rescind: ' + (e.message || e));
-    return;
-  }
-  renderWaiver();
-  const msg = document.getElementById('rescind-claim-msg');
-  if (msg) {
-    msg.textContent = 'Claim rescinded.';
-    msg.className = 'text-sm text-emerald-400 mt-2';
-  }
-}
-
-function renderDropPool() {
-  const el = document.getElementById('claim-drop-pool');
-  if (!el) return;
-  if (!Array.isArray(claimDrops)) claimDrops = [];
-  const roster = data.users[currentUser]?.roster || [];
-  el.innerHTML = `
-    <div class="text-xs text-gray-400 mb-2">Players to drop — add one for a normal 1-for-1, or several for multiple pickups.</div>
-    <div class="space-y-1 mb-2" id="drop-pool-chips">
-      ${claimDrops.filter(Boolean).length ? claimDrops.filter(Boolean).map((d, i) => `
-        <div class="drop-item flex items-center justify-between gap-2 py-2 px-2 rounded-lg bg-gray-800/80 border border-gray-700 cursor-grab" data-idx="${i}">
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="text-gray-500 select-none">⠿</span>
-            <span class="text-aew-gold font-bold text-sm w-6">${i + 1}.</span>
-            <span class="truncate text-sm">${d}</span>
-          </div>
-          <div class="flex items-center gap-1">
-            <button type="button" class="move-drop px-2 py-1 text-xs bg-black rounded" data-idx="${i}" data-dir="-1" ${i===0?'disabled':''}>↑</button>
-            <button type="button" class="move-drop px-2 py-1 text-xs bg-black rounded" data-idx="${i}" data-dir="1" ${i===claimDrops.filter(Boolean).length-1?'disabled':''}>↓</button>
-            <button type="button" class="text-red-400 remove-drop-pool px-2" data-idx="${i}">✕</button>
-          </div>
-        </div>
-      `).join('') : '<span class="text-gray-500 text-sm">None yet — add at least one</span>'}
-    </div>
-    <select id="add-drop-pool-select" class="w-full bg-black border border-gray-600 rounded-lg px-3 py-2 text-sm">
-      <option value="">+ Add player to drop…</option>
-      ${roster.filter(r => !claimDrops.some(d => (d||'').toLowerCase() === (r||'').toLowerCase())).map(r =>
-        `<option value="${String(r).replace(/"/g,'&quot;')}">${r}</option>`
-      ).join('')}
-    </select>
-    <p class="text-[11px] text-gray-500 mt-2">Need 1 pickup? Add 1 drop. Want up to 2? Add 2 drops. Ranked list = priority if someone else gets your first choice.</p>
-  `;
-  el.querySelectorAll('.remove-drop-pool').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const i = parseInt(btn.getAttribute('data-idx'), 10);
-      claimDrops.splice(i, 1);
-      renderDropPool();
-      renderClaimPreview();
-      persistClaimRanked();
-    });
-  });
-  el.querySelectorAll('.move-drop').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const live = claimDrops.filter(Boolean);
-      const i = parseInt(btn.getAttribute('data-idx'), 10);
-      const dir = parseInt(btn.getAttribute('data-dir'), 10);
-      moveArrayItem(live, i, i + dir);
-      claimDrops = live;
-      renderDropPool();
-      renderClaimPreview();
-      persistClaimRanked();
-    });
-  });
-  wireReorderList(el.querySelector('#drop-pool-chips'), '.drop-item', (from, to) => {
-    const live = claimDrops.filter(Boolean);
-    moveArrayItem(live, from, to);
-    claimDrops = live;
-    renderDropPool();
-    renderClaimPreview();
-    persistClaimRanked();
-  });
-  const addSel = document.getElementById('add-drop-pool-select');
-  if (addSel) {
-    addSel.addEventListener('change', () => {
-      const v = (addSel.value || '').trim();
-      if (!v) return;
-      if (!claimDrops.some(d => (d||'').toLowerCase() === v.toLowerCase())) {
-        claimDrops.push(v);
-      }
-      renderDropPool();
-      renderClaimPreview();
-    });
-  }
-}
-
-function renderClaimPreview() {
-  const prev = document.getElementById('claim-preview');
-  if (!prev) return;
-  if (!claimRanked.length) {
-    prev.innerHTML = '';
-    return;
-  }
-  const n = claimDrops.filter(Boolean).length;
-  prev.innerHTML = `
-    <div class="rounded-lg border border-gray-700 p-3 text-sm space-y-1">
-      <div><span class="text-gray-400">Priority adds:</span> ${claimRanked.map((w,i) => `<strong>${i+1}. ${w}</strong>`).join(' → ') || '—'}</div>
-      <div><span class="text-gray-400">Drop pool (${n}):</span> ${claimDrops.filter(Boolean).join(', ') || '— none —'}</div>
-      <div class="text-aew-gold text-xs mt-1">You can get up to <strong>${n}</strong> wrestler${n===1?'':'s'} this period</div>
-    </div>
-  `;
-}
-
-function moveArrayItem(arr, from, to) {
-  if (!Array.isArray(arr)) return arr;
-  if (from === to || from < 0 || to < 0 || from >= arr.length || to >= arr.length) return arr;
-  const [item] = arr.splice(from, 1);
-  arr.splice(to, 0, item);
-  return arr;
-}
-
-function wireReorderList(container, itemSelector, onDropIndex) {
-  if (!container) return;
-  let dragFrom = null;
-  container.querySelectorAll(itemSelector).forEach(row => {
-    row.setAttribute('draggable', 'true');
-    row.addEventListener('dragstart', (e) => {
-      dragFrom = parseInt(row.getAttribute('data-idx'), 10);
-      row.classList.add('opacity-50');
-      try { e.dataTransfer.setData('text/plain', String(dragFrom)); e.dataTransfer.effectAllowed = 'move'; } catch (_) {}
-    });
-    row.addEventListener('dragend', () => row.classList.remove('opacity-50'));
-    row.addEventListener('dragover', (e) => { e.preventDefault(); row.classList.add('bg-aew-gold/10'); });
-    row.addEventListener('dragleave', () => row.classList.remove('bg-aew-gold/10'));
-    row.addEventListener('drop', (e) => {
-      e.preventDefault();
-      row.classList.remove('bg-aew-gold/10');
-      const to = parseInt(row.getAttribute('data-idx'), 10);
-      const from = dragFrom;
-      dragFrom = null;
-      if (isNaN(from) || isNaN(to) || from === to) return;
-      onDropIndex(from, to);
-    });
+function renderWaiverAvailableMarks() {
+  document.querySelectorAll('#available-wrestlers .wrestler-chip').forEach(el => {
+    const on = waiverClaims.some(c => waiverKey(c.add) === waiverKey(el.dataset.name));
+    el.classList.toggle('border-aew-gold/60', on);
+    el.classList.toggle('opacity-60', on);
+    el.classList.toggle('border-transparent', !on);
   });
 }
 
 function renderClaimList() {
   const el = document.getElementById('claim-list');
   if (!el) return;
-  if (!Array.isArray(claimDrops)) claimDrops = [];
+  const u = data.users[currentUser] || {};
+  const roster = u.roster || [];
+  const open = waiverOpenSpots();
+  const rc = document.getElementById('claim-roster-count');
+  if (rc) rc.textContent = currentUser && !isReadOnlyViewer() ? '(roster ' + roster.length + '/' + (u.maxRoster || 8) + (open ? ', ' + open + ' open spot' + (open === 1 ? '' : 's') : '') + ')' : '';
 
-  if (claimRanked.length === 0) {
-    el.innerHTML = '<p class="text-sm text-gray-500 text-center py-6">Tap wrestlers you want. Drag to reorder. Use Rescind on a name or Rescind entire claim below before the deadline.</p>';
-  } else {
-    el.innerHTML = `<p class="text-[11px] text-gray-500 mb-2">Hold and drag a name onto another to change priority. Arrows work on phone.</p>` + claimRanked.map((w, i) => `
-      <div class="claim-item flex items-center justify-between gap-2 py-2 border-b border-gray-800 cursor-grab active:cursor-grabbing" data-idx="${i}">
-        <div class="flex items-center gap-2 min-w-0">
-          <span class="text-gray-500 text-lg leading-none select-none" title="Drag">⠿</span>
-          <span class="text-aew-gold font-bold text-sm w-6">${i + 1}.</span>
-          ${portraitHtml(w, 'h-14 w-14')}
-          <span class="truncate font-medium">${w}</span>
-        </div>
-        <div class="flex items-center gap-1 flex-shrink-0">
-          <button type="button" class="move-claim px-2 py-1 text-xs bg-gray-800 rounded" data-idx="${i}" data-dir="-1" ${i===0?'disabled':''}>↑</button>
-          <button type="button" class="move-claim px-2 py-1 text-xs bg-gray-800 rounded" data-idx="${i}" data-dir="1" ${i===claimRanked.length-1?'disabled':''}>↓</button>
-          <button type="button" class="remove-claim text-red-400 text-xs font-bold px-2 py-1 border border-red-800 rounded" data-idx="${i}">Rescind</button>
-        </div>
-      </div>
-    `).join('');
+  if (!waiverClaims.length) {
+    el.innerHTML = '<p class="text-sm text-gray-500 text-center py-6">No claims yet. Tap wrestlers on the left to add them in priority order.</p>';
+    return;
   }
+  el.innerHTML = waiverClaims.map((c, i) => {
+    const opts = ['<option value=""' + (c.drop ? '' : ' selected') + '>None (open roster spot)' + (open ? '' : ' — roster full') + '</option>']
+      .concat(roster.map(r => '<option value="' + waiverEsc(r) + '"' + (waiverKey(r) === waiverKey(c.drop) ? ' selected' : '') + '>Drop ' + waiverEsc(r) + '</option>'));
+    const missingDrop = c.drop && !roster.some(r => waiverKey(r) === waiverKey(c.drop));
+    if (missingDrop) opts.push('<option value="' + waiverEsc(c.drop) + '" selected>Drop ' + waiverEsc(c.drop) + ' (not on roster)</option>');
+    return '<div class="claim-item py-2 border-b border-gray-800" data-idx="' + i + '">' +
+      '<div class="flex items-center justify-between gap-2">' +
+        '<div class="flex items-center gap-2 min-w-0">' +
+          '<span class="text-aew-gold font-bold text-sm w-7 flex-shrink-0">#' + (i + 1) + '</span>' +
+          portraitHtml(c.add, 'h-12 w-12') +
+          '<span class="truncate font-medium">Add ' + waiverEsc(c.add) + '</span>' +
+        '</div>' +
+        '<div class="flex items-center gap-1 flex-shrink-0">' +
+          '<button type="button" class="move-claim px-2 py-1 text-xs bg-gray-800 rounded disabled:opacity-30" data-idx="' + i + '" data-dir="-1" ' + (i === 0 ? 'disabled' : '') + '>&uarr;</button>' +
+          '<button type="button" class="move-claim px-2 py-1 text-xs bg-gray-800 rounded disabled:opacity-30" data-idx="' + i + '" data-dir="1" ' + (i === waiverClaims.length - 1 ? 'disabled' : '') + '>&darr;</button>' +
+          '<button type="button" class="remove-claim text-red-400 text-xs font-bold px-2 py-1 border border-red-800 rounded" data-idx="' + i + '" title="Remove this claim">&#10005;</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="mt-1 pl-9"><select class="claim-drop w-full bg-black border border-gray-600 rounded-lg px-2 py-1.5 text-sm" data-idx="' + i + '">' + opts.join('') + '</select></div>' +
+    '</div>';
+  }).join('');
 
-  // Ensure drop pool + preview containers exist inside claim-list area parent
-  let pool = document.getElementById('claim-drop-pool');
-  let prev = document.getElementById('claim-preview');
-  if (!pool && el.parentElement) {
-    pool = document.createElement('div');
-    pool.id = 'claim-drop-pool';
-    pool.className = 'mt-4';
-    el.parentElement.appendChild(pool);
-  }
-  if (!prev && el.parentElement) {
-    prev = document.createElement('div');
-    prev.id = 'claim-preview';
-    prev.className = 'mt-3';
-    el.parentElement.appendChild(prev);
-  }
-
-  el.querySelectorAll('.remove-claim').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      const i = parseInt(btn.getAttribute('data-idx'), 10);
-      if (isNaN(i)) return;
-      claimRanked.splice(i, 1);
-      if (Array.isArray(claimDrops) && i < claimDrops.length) claimDrops.splice(i, 1);
-      renderClaimList();
-      persistClaimRanked();
-    });
-  });
-  el.querySelectorAll('.move-claim').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const i = parseInt(btn.getAttribute('data-idx'), 10);
-      const dir = parseInt(btn.getAttribute('data-dir'), 10);
-      moveArrayItem(claimRanked, i, i + dir);
-      renderClaimList();
-      persistClaimRanked();
-    });
-  });
-  wireReorderList(el, '.claim-item', (from, to) => {
-    moveArrayItem(claimRanked, from, to);
-    renderClaimList();
-    persistClaimRanked();
-  });
-  renderDropPool();
-  renderClaimPreview();
+  el.querySelectorAll('.remove-claim').forEach(btn => btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    const i = parseInt(btn.dataset.idx, 10);
+    if (isNaN(i)) return;
+    waiverClaims.splice(i, 1);
+    waiverClaimsDirty = true;
+    renderClaimList(); renderWaiverAvailableMarks(); saveWaiverClaims();
+  }));
+  el.querySelectorAll('.move-claim').forEach(btn => btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    const i = parseInt(btn.dataset.idx, 10);
+    const dir = parseInt(btn.dataset.dir, 10);
+    const j = i + dir;
+    if (isNaN(i) || j < 0 || j >= waiverClaims.length) return;
+    const [it] = waiverClaims.splice(i, 1);
+    waiverClaims.splice(j, 0, it);
+    waiverClaimsDirty = true;
+    renderClaimList(); saveWaiverClaims();
+  }));
+  el.querySelectorAll('.claim-drop').forEach(sel => sel.addEventListener('change', () => {
+    const i = parseInt(sel.dataset.idx, 10);
+    if (isNaN(i) || !waiverClaims[i]) return;
+    waiverClaims[i].drop = sel.value || '';
+    waiverClaimsDirty = true;
+    saveWaiverClaims();
+  }));
 }
+
+function setClaimStatus(text, ok) {
+  const st = document.getElementById('claim-status');
+  if (!st) return;
+  st.textContent = text;
+  st.className = 'text-sm text-center mt-3 ' + (ok === true ? 'text-emerald-400' : ok === false ? 'text-red-400' : 'text-gray-400');
+}
+
+// Saves the whole list (pairs) through the server, one save at a time so fast taps can't land out of order.
+function saveWaiverClaims() {
+  if (!currentUser || isReadOnlyViewer()) return Promise.resolve(false);
+  const snapshot = waiverClaims.map(c => ({ add: c.add, drop: c.drop ? c.drop : null }));
+  waiverSaveChain = waiverSaveChain.then(async () => {
+    setClaimStatus('Saving…', null);
+    try {
+      const { data: res, error } = await window.supabaseClient.rpc('save_waiver_claims', { p_token: getSessionToken(), p_pairs: snapshot });
+      if (error) throw error;
+      if (!res || !res.ok) throw new Error((res && res.message) || 'Could not save claims');
+      const saved = snapshot.map(c => ({ add: c.add, drop: c.drop || '' }));
+      if (saved.length) data.claims[currentUser] = { ranked: saved.map(c => c.add), drop: null, drops: [], pairs: saved, submittedAt: new Date().toISOString() };
+      else delete data.claims[currentUser];
+      // Only mark clean if nothing changed while this save was in flight.
+      if (JSON.stringify(waiverClaims.map(c => ({ add: c.add, drop: c.drop ? c.drop : null }))) === JSON.stringify(snapshot)) waiverClaimsDirty = false;
+      setClaimStatus(saved.length ? 'Saved: ' + saved.length + ' claim' + (saved.length === 1 ? '' : 's') + ' for the next 3:00 AM ET run.' : 'All claims cleared.', true);
+      return true;
+    } catch (e) {
+      setClaimStatus('SAVE FAILED: ' + (e.message || e), false);
+      return false;
+    }
+  });
+  return waiverSaveChain;
+}
+
+async function clearAllWaiverClaims() {
+  if (!currentUser || isReadOnlyViewer()) return;
+  if (!waiverClaims.length && !data.claims[currentUser]) { setClaimStatus('You have no saved claims.', null); return; }
+  if (!confirm('Clear all of your waiver claims?')) return;
+  waiverClaims = [];
+  waiverClaimsDirty = true;
+  renderClaimList(); renderWaiverAvailableMarks();
+  await saveWaiverClaims();
+}
+
+// ---------- Next automatic run: always shown in Eastern time ----------
+function waiverNextRunInfo(now = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    .formatToParts(now).reduce((o, p) => (o[p.type] = p.value, o), {});
+  const h = parseInt(parts.hour, 10) % 24, m = parseInt(parts.minute, 10);
+  const today = h < 3;
+  // minutes until 3:00 AM ET (ET offset is whole hours, so minute math is exact)
+  let mins = today ? (3 - h) * 60 - m : (24 - h + 3) * 60 - m;
+  if (mins <= 0) mins += 24 * 60;
+  return { today, mins };
+}
+function waiverNextRunText() {
+  const { today, mins } = waiverNextRunInfo();
+  const hh = Math.floor(mins / 60), mm = mins % 60;
+  return 'Next waivers run: ' + (today ? 'Today' : 'Tomorrow') + ' at 3:00 AM ET (in ' + hh + 'h ' + String(mm).padStart(2, '0') + 'm)';
+}
+function updateWaiverNextRun() {
+  const txt = waiverNextRunText();
+  const a = document.getElementById('waiver-next-run-text');
+  if (a) a.textContent = txt;
+  const b = document.getElementById('waiver-deadline-status');
+  if (b) b.textContent = txt;
+}
+setInterval(() => { try { updateWaiverNextRun(); } catch (e) {} }, 30000);
+
+async function renderWaiverReportsInto(el) {
+  if (!el) return;
+  const { data: rows } = await window.supabaseClient.from('waiver_reports').select('*').order('created_at', { ascending: false }).limit(10);
+  if (!rows || !rows.length) { el.innerHTML = '<p class="text-gray-500 text-sm">No waiver runs yet</p>'; return; }
+  el.innerHTML = rows.map(r => {
+    const raw = String(r.report || '');
+    const isNew = /^\s*WAIVER RUN/.test(raw);
+    const text = isNew ? raw : normalizeWaiverReportText(raw);
+    const cut = text.search(/\n\n(DETAILS|NOT AWARDED)\n/);
+    const top = cut >= 0 ? text.slice(0, cut) : text;
+    const details = cut >= 0 ? text.slice(cut + 2) : '';
+    const when = new Date(r.created_at).toLocaleString('en-US', { timeZone: 'America/New_York' }) + ' ET';
+    return '<div class="bg-black/40 rounded-lg px-3 py-2 border border-gray-800 mb-2">' +
+      '<div class="text-xs text-gray-500 mb-1">' + waiverEsc(when) + '</div>' +
+      '<pre class="text-sm text-gray-200 whitespace-pre-wrap font-sans select-text">' + waiverEsc(top) + '</pre>' +
+      (details ? '<details class="mt-1"><summary class="text-xs text-gray-400 cursor-pointer">Not awarded / details</summary><pre class="text-xs text-gray-400 whitespace-pre-wrap font-sans select-text">' + waiverEsc(details) + '</pre></details>' : '') +
+    '</div>';
+  }).join('');
+}
+function renderWaiverReportsPublic() { return renderWaiverReportsInto(document.getElementById('waiver-reports-public')).catch(() => {}); }
 
 
 function renderScoringTable() {
@@ -3088,161 +3024,24 @@ function waiverOrderLine(label, order, ties) {
   return line;
 }
 
-async function processWaivers(opts = {}) {
-  const silent = !!opts.silent;
-  // Can only process AFTER deadline (claims no longer sealed)
-  if (data.waiverDeadline && claimsAreSealed()) {
-    if (!silent) {
-      alert('Waiver claims are sealed until the deadline. You cannot process before ' + new Date(data.waiverDeadline).toLocaleString() + '.');
-    }
-    return { ok: false, reason: 'sealed' };
-  }
-  if (!data.waiverDeadline && !opts.force) {
-    if (!silent) alert('Set a waiver deadline first.');
-    return { ok: false, reason: 'no_deadline' };
-  }
-
-  // Fresh claims from DB (do not trust stale memory)
-  await reloadClaimsFromDb();
-
+async function processWaivers() {
+  if (!isCommissioner()) { alert('Only the commissioner can run waivers.'); return; }
+  if (!confirm('Run waivers now?\n\nThis processes every pending claim exactly like the nightly 3:00 AM ET run.')) return;
   const log = document.getElementById('waiver-log');
   if (log) log.innerHTML = '<p class="text-gray-400">Processing...</p>';
-  const results = [];
-
-  // Separate rosters: each division runs on its own. Shared roster: one league-wide
-  // pass so every claim competes for the same free agents.
-  const waiverGroups = isSharedRosterPool() ? [getLeagueDivisions()] : getLeagueDivisions().map(d => [d]);
-  for (const groupDivs of waiverGroups) {
-    // Worst → first (lowest points first). Ties: system coin flip at run time (not team id).
-    const eligible = Object.entries(data.users)
-      .filter(([_, u]) => groupDivs.includes(u.division) && !u.purged)
-      .map(([pin, u]) => ({ pin, name: u.name, points: data.points[pin] || 0 }));
-    const { order, ties } = buildWaiverOrder(eligible);
-    const divLabelOf = (slug) => { const hit = (waiverReportContext().divisions || []).find(d => String(d.slug).toLowerCase() === String(slug).toLowerCase()); return hit ? hit.label : slug; };
-    results.push(waiverOrderLine(groupDivs.length === 1 ? divLabelOf(groupDivs[0]) : 'LEAGUE', order, ties));
-
-    // Waiver Disrupter is per division (blocks others in the activator's division)
-    const disrupters = {};
-    for (const d of groupDivs) {
-      try {
-        const { data: sett } = await window.supabaseClient.from('settings').select('value').eq('key', 'waiver_disrupter_' + d).maybeSingle();
-        if (sett?.value) disrupters[d] = sett.value;
-      } catch(e) {}
-    }
-
-    for (const team of order) {
-      const claim = data.claims[team.pin];
-      const div = data.users[team.pin]?.division;
-      const disrupterPin = disrupters[div] || null;
-      if (!claim || !claim.ranked || claim.ranked.length === 0) continue;
-
-      // Disrupter: everyone except the activator fails their first attempt
-      if (disrupterPin && team.pin !== disrupterPin) {
-        results.push(`🚫 ${team.name} — first claim blocked by Waiver Disrupter`);
-        // Remove only their first choice so they could still get a later one if we supported multi, but for now clear the claim attempt effect
-        // We "fail first attempt" by skipping their entire claim this run (simple interpretation)
-        await clearClaim(team.pin);
-        continue;
-      }
-
-      // Ranked priority adds + drop POOL.
-      // Walk ranked list; each available target uses next unused drop from pool. Max hits = pool size.
-      const dropPool = [];
-      if (Array.isArray(claim.drops) && claim.drops.length) {
-        claim.drops.forEach(d => { if (d) dropPool.push(d); });
-      } else if (claim.drop) {
-        dropPool.push(claim.drop);
-      }
-      let poolIdx = 0;
-      let hits = 0;
-      const u = data.users[team.pin];
-      u.roster = u.roster || [];
-
-      for (let ri = 0; ri < claim.ranked.length; ri++) {
-        if (poolIdx >= dropPool.length) {
-          results.push(`↪️ ${team.name} — no drops left in pool (max ${dropPool.length} pickups)`);
-          break;
-        }
-        const wrestler = claim.ranked[ri];
-        const available = getAvailableWrestlers(div);
-        if (!availableHas(available, wrestler)) {
-          results.push(`↪️ ${team.name} #${ri + 1} ${wrestler} taken — try next`);
-          continue;
-        }
-        const claimName = availableCanonical(available, wrestler);
-        // find next drop still on roster
-        let drop = null;
-        while (poolIdx < dropPool.length) {
-          const cand = dropPool[poolIdx++];
-          if (rosterHas(u.roster, cand)) { drop = cand; break; }
-          results.push(`⚠️ ${team.name} drop ${cand} not on roster — skip drop`);
-        }
-        if (!drop) {
-          results.push(`⚠️ ${team.name} could take ${claimName} but no valid drop left`);
-          break;
-        }
-        u.roster = rosterWithout(u.roster, drop);
-        u.roster.push(claimName);
-        await saveTeamRoster(team.pin, u.roster);
-        hits++;
-        results.push(`✅ ${team.name} claimed <strong>${claimName}</strong> (dropped ${drop})`);
-      }
-      await clearClaim(team.pin);
-      if (!hits) {
-        results.push(`❌ ${team.name} — no claims filled`);
-      }
-    }
-
-    // Clear the disrupter flags after processing
-    for (const d of Object.keys(disrupters)) {
-      await window.supabaseClient.from('settings').delete().eq('key', 'waiver_disrupter_' + d);
-    }
-  }
-
-  const reportText = results.length ? results.join('\n') : 'No successful claims this run.';
-  if (log) {
-    log.innerHTML = results.length
-      ? results.map(r => `<div class="py-1 border-b border-gray-800">${r}</div>`).join('')
-      : '<p class="text-gray-500">No successful claims this run.</p>';
-  }
-
-  // Save persistent report for commissioner
   try {
-    await window.supabaseClient.from('waiver_reports').insert({
-      division: 'both',
-      report: reportText
-    });
+    const { data: res, error } = await window.supabaseClient.rpc('process_waivers', { p_token: getSessionToken() });
+    if (error) throw error;
+    if (!res || !res.ok) throw new Error((res && res.message) || 'Waiver run failed');
+    if (log) log.innerHTML = '<pre class="text-sm text-gray-200 whitespace-pre-wrap font-sans">' + waiverEsc(res.report || '') + '</pre>';
   } catch (e) {
-    console.error('Could not save waiver report:', e);
+    if (log) log.innerHTML = '<p class="text-red-400">Waiver run failed: ' + waiverEsc(e.message || e) + '</p>';
+    return;
   }
-
-  // Notify commissioner via RED ALERT
-  try {
-    const commishPin = Object.entries(data.users).find(([_, u]) => u.isCommissioner)?.[0];
-    if (commishPin) {
-      await window.supabaseClient.from('broadcasts').insert({
-        from_pin: 'system',
-        target: commishPin,
-        message: 'WAIVER WIRE REPORT\n\n' + reportText
-      });
-    }
-  } catch (e) {
-    console.error('Could not notify commissioner of waiver results:', e);
-  }
-
-  // Remember this deadline was processed (auto-run won't double-fire)
-  try {
-    if (data.waiverDeadline) {
-      await window.supabaseClient.from('settings').upsert({
-        key: 'last_processed_deadline',
-        value: data.waiverDeadline
-      });
-    }
-  } catch (e) {}
-
+  await loadAllData();
   renderStandings();
   renderWaiver();
-  return { ok: true, results };
+  renderWaiverReports();
 }
 
 // ----- Waiver report layout + copy (same layout as formatWaiverReport() in rapid-processor) -----
@@ -3397,7 +3196,7 @@ async function renderWaiverReports() {
   }
   const esc = (x) => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   el.innerHTML = rows.map((r, i) => {
-    const text = normalizeWaiverReportText(r.report);
+    const text = /^\s*WAIVER RUN/.test(String(r.report || '')) ? String(r.report) : normalizeWaiverReportText(r.report);
     const cut = text.indexOf('\n\nDETAILS\n');
     const top = cut >= 0 ? text.slice(0, cut) : text;
     const details = cut >= 0 ? text.slice(cut + 2) : '';
@@ -3413,13 +3212,14 @@ async function renderWaiverReports() {
   }).join('');
   el.querySelectorAll('.wr-copy').forEach(btn => btn.addEventListener('click', () => {
     const r = rows[Number(btn.dataset.idx)];
-    copyWithFeedback(btn, WAIVER_ALERT_HEADER + ' \u2014 ' + new Date(r.created_at).toLocaleString() + '\n\n' + normalizeWaiverReportText(r.report));
+    copyWithFeedback(btn, WAIVER_ALERT_HEADER + ' \u2014 ' + new Date(r.created_at).toLocaleString() + '\n\n' + (/^\s*WAIVER RUN/.test(String(r.report || '')) ? String(r.report) : normalizeWaiverReportText(r.report)));
   }));
 }
 
 
 // ---------- Deadline ----------
 function updateDeadlineStatus() {
+  if (typeof updateWaiverNextRun === 'function') { updateWaiverNextRun(); return; } // nightly 3:00 AM ET schedule replaced the old deadline
   const el = document.getElementById('waiver-deadline-status');
   if (!el) return;
   if (!data.waiverDeadline) {
@@ -7021,7 +6821,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('draft-fight-save')?.addEventListener('click', saveDraftFightUrl);
   document.getElementById('draft-fight-parse')?.addEventListener('click', applyDraftFightPaste);
   document.getElementById('draft-fight-lock')?.addEventListener('click', lockDraftFightOrder);
-  document.getElementById('rescind-entire-claim')?.addEventListener('click', rescindEntireClaim);
   
   document.getElementById('draft-generate-order')?.addEventListener('click', () => {
     const div = document.getElementById('draft-div-select')?.value || getLeagueDivisions()[0] || 'east';
@@ -7059,37 +6858,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Waiver claim submit
-  document.getElementById('clear-claim')?.addEventListener('click', () => {
-    claimRanked = [];
-    renderClaimList();
-  });
 
-  document.getElementById('submit-claim')?.addEventListener('click', async () => {
-    if (claimRanked.length === 0) {
-      document.getElementById('claim-status').textContent = 'Add at least one wrestler to claim';
-      document.getElementById('claim-status').className = 'text-sm text-center mt-3 text-red-400';
-      return;
-    }
-    if (!claimDrops.filter(Boolean).length) {
-      document.getElementById('claim-status').textContent = 'Add at least one drop to your drop pool';
-      document.getElementById('claim-status').className = 'text-sm text-center mt-3 text-red-400';
-      return;
-    }
-    const drops = claimDrops.filter(Boolean);
-    const summary = 'PRIORITY ADDS:\n' + claimRanked.map((w,i) => `  ${i+1}. ${w}`).join('\n') +
-      '\n\nDROP POOL (' + drops.length + ' max pickups):\n' + drops.map(d => `  • ${d}`).join('\n');
-    if (!confirm('Submit waiver claim?\n\n' + summary)) return;
-    try {
-      await saveClaim(currentUser, [...claimRanked], drops[0], [...drops]);
-      document.getElementById('claim-status').textContent = 'SAVED: ' + claimRanked.length + ' ranked / ' + drops.length + ' drops (up to ' + drops.length + ' pickups)';
-      document.getElementById('claim-status').className = 'text-sm text-center mt-3 text-emerald-400';
-    } catch (e) {
-      console.error(e);
-      document.getElementById('claim-status').textContent = 'SAVE FAILED: ' + (e.message || e);
-      document.getElementById('claim-status').className = 'text-sm text-center mt-3 text-red-400';
-      alert('Claim failed: ' + (e.message || e));
-    }
-  });
+  document.getElementById('clear-claim')?.addEventListener('click', clearAllWaiverClaims);
+  document.getElementById('submit-claim')?.addEventListener('click', () => saveWaiverClaims());
 
   // Commissioner buttons
   document.getElementById('save-roster')?.addEventListener('click', async () => {
@@ -7341,7 +7112,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('reset-pin-btn')?.addEventListener('click', commishResetPin);
   document.getElementById('flip-coin')?.addEventListener('click', flipCoin);
   document.getElementById('process-waivers')?.addEventListener('click', processWaivers);
-  document.getElementById('set-waiver-deadline')?.addEventListener('click', setWaiverDeadlineUI);
 
   // CSV upload
   const csvInput = document.getElementById('roster-csv');
@@ -7960,7 +7730,7 @@ loadAllData = async function() {
   try {
     if (typeof isCommissioner === 'function' && isCommissioner()) {
       /* scrape auto-invoke disabled */
-      setTimeout(() => { tryAutoProcessWaivers().catch(() => {}); }, 1200);
+      /* old browser waiver auto-processing removed: the server runs waivers nightly at 3:00 AM ET */
     }
   } catch (e) {}
 };

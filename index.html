@@ -244,14 +244,15 @@
 
         <!-- WAIVER CLAIMS PANEL -->
         <div id="tx-waivers-panel">
-          <div id="waiver-deadline-banner" class="hidden mb-4 p-3 rounded-xl border border-red-500/50 bg-red-950/40">
-            <p id="waiver-deadline-banner-text" class="text-red-400 font-semibold text-sm"></p>
+          <div id="waiver-next-run" class="mb-4 p-3 rounded-xl border border-aew-gold/40 bg-aew-gold/10">
+            <p id="waiver-next-run-text" class="text-aew-gold font-semibold text-sm">Next waivers run: 3:00 AM ET</p>
+            <p id="waiver-next-run-sub" class="text-xs text-gray-400 mt-1">Waivers run every night at 3:00 AM Eastern. Claims stay open all day and reopen right after each run.</p>
           </div>
           <div id="fo-waiver-status" class="hidden mb-4 p-3 rounded-xl border border-aew-gold/40 bg-aew-gold/10">
             <!-- Filled by JS when user holds a relevant FO -->
           </div>
-          <p class="text-sm text-gray-400 mb-4">Add who you want + who you'll drop, then Submit. 1-for-1 or multi — same steps. Processes worst → first in your division.</p>
-          
+          <p class="text-sm text-gray-400 mb-4">Tap a wrestler on the left to add a claim, then choose who you will drop for him (or "None (open roster spot)" if you have room). Claims run in priority order, round-robin, worst record first in your division.</p>
+
           <div class="grid md:grid-cols-2 gap-6">
             <div>
               <h3 class="font-semibold mb-3">Available Wrestlers</h3>
@@ -259,30 +260,33 @@
                 <p class="text-gray-500 text-sm p-4 text-center">Loading...</p>
               </div>
             </div>
-            
+
             <div>
-              <h3 class="font-semibold mb-3">Your Ranked Claim</h3>
+              <h3 class="font-semibold mb-3">Your Waiver Claims <span id="claim-roster-count" class="text-xs text-gray-500 font-normal"></span></h3>
               <div id="claim-list" class="bg-aew-card rounded-xl border border-gray-800 p-4 min-h-[12rem]">
-                <p class="text-sm text-gray-500 text-center py-8">Click wrestlers on the left to add them in priority order</p>
+                <p class="text-sm text-gray-500 text-center py-8">Tap wrestlers on the left to add claims in priority order</p>
               </div>
-              <div class="mt-3 flex flex-wrap items-center gap-2">
-                <button type="button" id="rescind-entire-claim" class="bg-red-800 hover:bg-red-700 text-white font-bold px-4 py-2 rounded-lg text-sm">Rescind entire claim</button>
-                <p id="rescind-claim-msg" class="text-sm text-gray-500">Before the deadline you can remove one name or cancel the whole claim.</p>
-              </div>
-              
+
               <div class="mt-3 text-sm text-gray-300 space-y-2 leading-snug">
-                <p class="font-medium text-white">How to claim</p>
-                <p><span class="text-aew-gold font-bold">1.</span> Tap who you want on the left. Drag a name onto another (or use ↑ ↓) to change priority — no need to delete and start over.</p>
-                <p><span class="text-aew-gold font-bold">2.</span> Under <strong>Players to drop</strong>, add who you&rsquo;ll drop — <strong>one drop for a 1-for-1</strong>, or more drops if you want more pickups.</p>
-                <p><span class="text-aew-gold font-bold">3.</span> Hit <strong>Submit Claim</strong> once.</p>
-                <p class="text-xs text-gray-500">Example 1-for-1: rank Hikaru Shida + drop Josh Alexander.<br>Example multi: rank Gabe, Toa, Clark + drop Daniel &amp; Tommaso (up to 2 pickups).</p>
+                <p class="font-medium text-white">How claims work</p>
+                <p><span class="text-aew-gold font-bold">1.</span> Each claim is one add + one drop (or an open roster spot).</p>
+                <p><span class="text-aew-gold font-bold">2.</span> Use &uarr; &darr; to change priority. Remove one claim with &#10005; without touching the others.</p>
+                <p><span class="text-aew-gold font-bold">3.</span> Changes save automatically. Every night at 3:00 AM ET each team gets at most one claim per round, in reverse standings order.</p>
               </div>
-              
+
               <div class="flex gap-3 mt-4">
-                <button id="clear-claim" class="flex-1 bg-gray-800 hover:bg-gray-700 py-2.5 rounded-lg text-sm font-medium">Clear</button>
-                <button id="submit-claim" class="flex-1 bg-aew-red hover:bg-red-700 py-2.5 rounded-lg text-sm font-bold">Submit Claim</button>
+                <button id="clear-claim" class="flex-1 bg-gray-800 hover:bg-gray-700 py-2.5 rounded-lg text-sm font-medium">Clear All</button>
+                <button id="submit-claim" class="flex-1 bg-aew-red hover:bg-red-700 py-2.5 rounded-lg text-sm font-bold">Save Claims</button>
               </div>
               <p id="claim-status" class="text-sm text-center mt-3"></p>
+            </div>
+          </div>
+
+          <div class="bg-aew-card rounded-xl border border-gray-800 p-4 mt-6">
+            <h3 class="font-bold mb-3">Waiver Run Reports</h3>
+            <p class="text-xs text-gray-500 mb-3">What happened in each nightly (or commissioner) waiver run: priority order, moves made, and why claims did not go through.</p>
+            <div id="waiver-reports-public" class="space-y-2 max-h-96 overflow-y-auto">
+              <p class="text-gray-500 text-sm">No waiver runs yet</p>
             </div>
           </div>
         </div>
@@ -763,30 +767,14 @@
         
         <!-- Process Waivers -->
         
-        <!-- Waiver Deadline -->
+        <!-- Nightly waivers -->
         <div class="bg-aew-card rounded-xl border border-gray-800 p-4 mt-6">
-          <h3 class="font-bold mb-3">Waiver Deadline</h3>
-          <p class="text-xs text-gray-500 mb-3">Set the date & time when claims will automatically process (worst → first by current standings).</p>
-          
-          <div class="flex flex-wrap gap-3 items-end mb-3">
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Date</label>
-              <input type="date" id="waiver-date" class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label class="block text-xs text-gray-400 mb-1">Time</label>
-              <input type="time" id="waiver-time" class="bg-black border border-gray-700 rounded-lg px-3 py-2 text-sm" />
-            </div>
-            <button id="set-waiver-deadline" class="bg-aew-gold text-black font-bold px-5 py-2 rounded-lg text-sm">Set Deadline</button>
-          </div>
-          
-          <div id="waiver-deadline-status" class="text-sm text-gray-300">
-            No deadline set
-          </div>
+          <h3 class="font-bold mb-3">Nightly Waivers</h3>
+          <p class="text-xs text-gray-500 mb-3">Waivers run automatically every night at <strong class="text-gray-300">3:00 AM Eastern</strong>. There is no deadline to set; claims stay open all day.</p>
+          <div id="waiver-deadline-status" class="text-sm text-gray-300">Next waivers run: 3:00 AM ET</div>
         </div>
 
-
-        <div class="bg-aew-card rounded-xl border border-aew-gold/40 p-4 mt-4">
+<div class="bg-aew-card rounded-xl border border-aew-gold/40 p-4 mt-4">
           <h3 class="font-bold mb-1 text-aew-gold">Trades waiting for you</h3>
           <p class="text-xs text-gray-500 mb-3">When both owners accept, the trade sits here until you Approve or Veto. Rosters do not change until you Approve.</p>
           <div id="commish-trade-queue">
@@ -796,8 +784,8 @@
 
         <div class="bg-aew-card rounded-xl border border-gray-800 p-4 mt-4">
           <h3 class="font-bold mb-3">Process Waiver Claims</h3>
-          <p class="text-xs text-gray-500 mb-3">Runs claims in current standings order (worst � first) within each division. Ranked lists are honored. Ties use coin flip.</p>
-          <button id="process-waivers" class="bg-aew-red hover:bg-red-700 px-6 py-2 rounded-lg font-bold text-sm">Process All Pending Claims</button>
+          <p class="text-xs text-gray-500 mb-3">Emergency / manual run. Uses the same server process as the nightly 3:00 AM ET run (reverse standings, round-robin). It cannot overlap or double-run with the automatic run.</p>
+          <button id="process-waivers" class="bg-aew-red hover:bg-red-700 px-6 py-2 rounded-lg font-bold text-sm">Run Waivers Now</button>
           <div id="waiver-log" class="mt-4 text-sm space-y-1 max-h-48 overflow-y-auto"></div>
         </div>
 

@@ -4729,6 +4729,37 @@ function refreshTargetButtons() {
   });
   renderTargetListVisual();
 }
+function moveArrayItem(arr, from, to) {
+  if (!Array.isArray(arr)) return arr;
+  if (from === to || from < 0 || to < 0 || from >= arr.length || to >= arr.length) return arr;
+  const [item] = arr.splice(from, 1);
+  arr.splice(to, 0, item);
+  return arr;
+}
+function wireReorderList(container, itemSelector, onDropIndex) {
+  if (!container) return;
+  let dragFrom = null;
+  container.querySelectorAll(itemSelector).forEach(row => {
+    row.setAttribute('draggable', 'true');
+    row.addEventListener('dragstart', (e) => {
+      dragFrom = parseInt(row.getAttribute('data-idx'), 10);
+      row.classList.add('opacity-50');
+      try { e.dataTransfer.setData('text/plain', String(dragFrom)); e.dataTransfer.effectAllowed = 'move'; } catch (_) {}
+    });
+    row.addEventListener('dragend', () => row.classList.remove('opacity-50'));
+    row.addEventListener('dragover', (e) => { e.preventDefault(); row.classList.add('bg-aew-gold/10'); });
+    row.addEventListener('dragleave', () => row.classList.remove('bg-aew-gold/10'));
+    row.addEventListener('drop', (e) => {
+      e.preventDefault();
+      row.classList.remove('bg-aew-gold/10');
+      const to = parseInt(row.getAttribute('data-idx'), 10);
+      const from = dragFrom;
+      dragFrom = null;
+      if (isNaN(from) || isNaN(to) || from === to) return;
+      onDropIndex(from, to);
+    });
+  });
+}
 // ----- Visual Target List (tiles with photo + points, waiver-style move controls) -----
 // Shows the same lines as the hidden #autopick-list textbox, in the same order. Every
 // change writes the textbox back (one name per line, best first) and saves through the

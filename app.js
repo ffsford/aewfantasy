@@ -1200,6 +1200,30 @@ function renderSeasonDatesBanner() {
   el.classList.remove('hidden');
 }
 
+/** Today's date in Eastern time as YYYY-MM-DD (AEW shows air on Eastern dates). */
+function calendarTodayET() {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  } catch (e) {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+}
+
+/** True if the show happened before today (ET). A show stays visible all through its show day
+ *  and drops off the Calendar the next day. Undated events are kept. */
+function isPastCalendarShow(ev, todayET) {
+  const d = String((ev && ev.event_date) || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  return d < (todayET || calendarTodayET());
+}
+
+/** Shows that belong on the Calendar page: today and future only. */
+function upcomingCalendarEvents() {
+  const todayET = calendarTodayET();
+  return (data.calendarEvents || []).filter(ev => !isPastCalendarShow(ev, todayET));
+}
+
 function renderCalendar() {
   renderSeasonDatesBanner();
   const weekly = [];
@@ -1207,7 +1231,8 @@ function renderCalendar() {
   const ppvs = [];
   const other = [];
 
-  (data.calendarEvents || []).forEach(ev => {
+  // Past shows are hidden here even before the nightly database cleanup runs.
+  upcomingCalendarEvents().forEach(ev => {
     const t = normalizeEventType(ev.event_type);
     ev.event_type = t;
     if (t === 'weekly_tv') weekly.push(ev);

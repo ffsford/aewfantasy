@@ -475,9 +475,15 @@ async function savePurgeSchedule(dateStr, timeStr, notes) {
     const t = timeStr || '12:00';
     iso = dateStr + 'T' + t + ':00';
   }
-  await window.supabaseClient.from('settings').upsert({ key: 'next_purge_date', value: dateStr || '' });
-  await window.supabaseClient.from('settings').upsert({ key: 'next_purge_at', value: iso });
-  await window.supabaseClient.from('settings').upsert({ key: 'purge_notes', value: notes || '' });
+  const { error: psErr } = await window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [
+      { key: 'next_purge_date', value: dateStr || '' },
+      { key: 'next_purge_at', value: iso },
+      { key: 'purge_notes', value: notes || '' }
+    ]
+  });
+  if (psErr) throw psErr;
   data.nextPurgeDate = dateStr || null;
   data.nextPurgeAt = iso || null;
   data.purgeNotes = notes || null;
@@ -498,17 +504,10 @@ async function checkAndRunScheduledPurge() {
   if (isNaN(when.getTime()) || Date.now() < when.getTime()) return false;
 
   try {
-    const { error } = await window.supabaseClient.from('purge_log').insert({
-      scheduled_for: whenStr,
-      ran_at: new Date().toISOString()
+    const { data: clRes, error } = await window.supabaseClient.rpc('claim_scheduled_purge', {
+      p_token: getSessionToken() || ''
     });
-    if (error) {
-      if (error.code === '23505' || String(error.message || '').toLowerCase().includes('duplicate')) {
-        return false;
-      }
-      console.warn('purge_log claim failed', error);
-      return false;
-    }
+    if (error || !clRes || !clRes.claimed) return false;
   } catch (e) {
     console.warn('purge_log', e);
     return false;
@@ -536,9 +535,23 @@ async function executePurgeCore(opts = {}) {
   }
 
   const victims = byDivVictim.map(x => x.v);
+  const victimMap = {};
+  byDivVictim.forEach(x => { victimMap[x.div] = x.v.pin; });
+  const { error: purgeErr } = await window.supabaseClient.rpc('execute_purge', {
+    p_token: getSessionToken() || '',
+    p_auto: auto,
+    p_scheduled_for: data.nextPurgeAt || null,
+    p_victim_pins: victims.map(v => v.pin),
+    p_east_pin: eastVictim?.pin || null,
+    p_west_pin: westVictim?.pin || null,
+    p_victims: victimMap
+  });
+  if (purgeErr) {
+    if (!auto) alert('Purge failed: ' + purgeErr.message);
+    return { ok: false, victims: [] };
+  }
   for (const v of victims) {
     const u = data.users[v.pin];
-    await window.supabaseClient.from('teams').update({ roster: [], purged: true }).eq('pin', v.pin);
     if (u) { u.roster = []; u.purged = true; }
   }
 
@@ -554,24 +567,6 @@ async function executePurgeCore(opts = {}) {
   } catch (e) {
     console.warn('purge notify', e);
   }
-
-  try {
-    if (data.nextPurgeAt) {
-      await window.supabaseClient.from('purge_log').update({
-        east_pin: eastVictim?.pin || null,
-        west_pin: westVictim?.pin || null
-      }).eq('scheduled_for', data.nextPurgeAt);
-    }
-  } catch (e) {}
-  // Every division's victim (purge_log.victims). Separate write: before the divisions
-  // migration adds that column this one fails quietly and nothing else changes.
-  try {
-    if (data.nextPurgeAt) {
-      const victimMap = {};
-      byDivVictim.forEach(x => { victimMap[x.div] = x.v.pin; });
-      await window.supabaseClient.from('purge_log').update({ victims: victimMap }).eq('scheduled_for', data.nextPurgeAt);
-    }
-  } catch (e) {}
 
   await loadAllData();
   renderStandings();
@@ -607,8 +602,13 @@ async function runPurgeNow() {
 
 async function saveSeasonDates(start, end) {
   if (isReadOnlyViewer()) return;
-  await window.supabaseClient.from('settings').upsert({ key: 'season_start', value: start || '' });
-  await window.supabaseClient.from('settings').upsert({ key: 'season_end', value: end || '' });
+  await window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [
+      { key: 'season_start', value: start || '' },
+      { key: 'season_end', value: end || '' }
+    ]
+  });
   data.seasonStart = start || null;
   data.seasonEnd = end || null;
 }
@@ -887,7 +887,10 @@ async function startNewSeason() {
     settingRows.push({ key: 'past_champions', value: JSON.stringify(newPastChampions) });
     settingRows.push({ key: 'fantasy_champion', value: champPin });
   }
-  const { error: sErr } = await sb.from('settings').upsert(settingRows);
+  const { error: sErr } = await sb.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: settingRows
+  });
   if (sErr) return alert('Could not save the season settings: ' + sErr.message + '\nNothing was changed.');
   data.seasonName = newSeasonName;
   if (newPastChampions) { data.pastChampions = newPastChampions; data.fantasyChampion = champPin; }
@@ -897,13 +900,19 @@ async function startNewSeason() {
   data.rosterMode = rosterMode;
   data.rosterSpots = spots;
   for (const [pin] of moved) {
-    const { error: mErr } = await sb.from('teams').update({ division: setup.count === 1 ? slugs[0] : null }).eq('pin', pin);
+    const { error: mErr } = await sb.rpc('commish_update_team', {
+      p_token: getSessionToken() || '',
+      p_pin: pin,
+      p_fields: { division: setup.count === 1 ? slugs[0] : null }
+    });
     if (mErr) return alert(isDivisionCheckError(mErr) ? DIVISION_MIGRATION_MSG : 'Could not move team: ' + mErr.message);
   }
 
-  const { error } = await sb.from('teams')
-    .update({ purged: false, points: 0, last_delta: null, max_roster: spots })
-    .neq('pin', ''); // all teams
+  const { error } = await sb.rpc('commish_update_team', {
+    p_token: getSessionToken() || '',
+    p_pin: '*',
+    p_fields: { purged: false, points: 0, last_delta: null, max_roster: spots }
+  });
   if (error) return alert('Could not reset teams: ' + error.message);
 
   // Wrestler points: last season's totals become prior-season points (draft pool
@@ -917,11 +926,11 @@ async function startNewSeason() {
   // waiver_reports) stays. Autopick lists, trade blocks and the Purge date stay.
   const step = async (label, q) => { const { error: e } = await q; if (e) problems.push(label + ': ' + e.message); };
   await step('FO / trades / waiver claims', sb.rpc('commish_reset_season_stage2', { p_token: getSessionToken() || '' }));
-  await step('armed FO effects', sb.from('settings').delete().in('key', ['ppv_week_pin', 'waiver_disrupter_pin']));
-  await step('Waiver Disrupter flags', sb.from('settings').delete().like('key', 'waiver_disrupter_%'));
-  await step('Wheel Of Boom spin', sb.from('settings').delete().eq('key', 'wheel_live_spin'));
-  await step('waiver claim drops', sb.from('settings').delete().like('key', 'claim_drops_%'));
-  await step('waiver deadline', sb.from('settings').delete().in('key', ['waiver_deadline', 'last_processed_deadline']));
+  await step('season settings cleanup', sb.rpc('commish_delete_settings', {
+    p_token: getSessionToken() || '',
+    p_keys: ['ppv_week_pin', 'waiver_disrupter_pin', 'wheel_live_spin', 'waiver_deadline', 'last_processed_deadline'],
+    p_prefixes: ['waiver_disrupter_', 'claim_drops_']
+  }));
 
   // Clear finished/stale drafts, but never one that is running (conditional on status)
   await step('drafts & picks', sb.rpc('commish_reset_season_drafts', { p_token: getSessionToken() || '' }));
@@ -970,7 +979,11 @@ async function saveSeasonLineup() {
   if (locked.length) return alert(`${locked.map(d => d.division.toUpperCase()).join(', ')} draft order is already locked by the Draft Fight. Set teams BEFORE running the Draft Fight.`);
   if (!confirm('Save season lineup?\n\n' + changes.map(c => `${data.users[c.pin]?.name || c.pin}: ${c.division ? divisionLabel(c.division) : 'Not playing'}`).join('\n'))) return;
   for (const c of changes) {
-    const { error } = await window.supabaseClient.from('teams').update({ division: c.division }).eq('pin', c.pin);
+    const { error } = await window.supabaseClient.rpc('commish_update_team', {
+      p_token: getSessionToken() || '',
+      p_pin: c.pin,
+      p_fields: { division: c.division }
+    });
     if (error) return alert(isDivisionCheckError(error) ? DIVISION_MIGRATION_MSG : 'Could not update ' + (data.users[c.pin]?.name || c.pin) + ': ' + error.message);
   }
   await loadAllData();
@@ -1359,7 +1372,7 @@ async function renameWrestlerEverywhere(fromName, toName) {
       return w;
     });
     if (changed) {
-      await sb.from('teams').update({ roster: next }).eq('pin', t.pin);
+      await sb.rpc('commish_update_team', { p_token: getSessionToken() || '', p_pin: t.pin, p_fields: { roster: next } });
       if (data.users[t.pin]) data.users[t.pin].roster = next;
     }
   }
@@ -1405,7 +1418,7 @@ async function deleteWrestlerEverywhere(name) {
     const roster = t.roster || [];
     const next = roster.filter(w => (w || '').toLowerCase() !== lower);
     if (next.length !== roster.length) {
-      await sb.from('teams').update({ roster: next }).eq('pin', t.pin);
+      await sb.rpc('commish_update_team', { p_token: getSessionToken() || '', p_pin: t.pin, p_fields: { roster: next } });
       if (data.users[t.pin]) data.users[t.pin].roster = next;
     }
   }
@@ -1612,11 +1625,12 @@ async function saveTeamPoints(pin, points, lastDelta) {
   if (isReadOnlyViewer()) throw new Error('View only');
   const payload = { points };
   if (lastDelta !== undefined) payload.last_delta = lastDelta;
-  const { error } = await window.supabaseClient.from('teams').update(payload).eq('pin', pin);
-  if (error && lastDelta !== undefined) {
-    // Column may not exist yet — still save points
-    await window.supabaseClient.from('teams').update({ points }).eq('pin', pin);
-  }
+  const { error } = await window.supabaseClient.rpc('commish_update_team', {
+    p_token: getSessionToken() || '',
+    p_pin: pin,
+    p_fields: payload
+  });
+  if (error) throw error;
   data.points[pin] = points;
   if (lastDelta !== undefined && data.users[pin]) data.users[pin].lastDelta = lastDelta;
 }
@@ -1624,7 +1638,12 @@ async function saveTeamPoints(pin, points, lastDelta) {
 async function saveTeamRoster(pin, roster, maxRoster) {
   const payload = { roster };
   if (maxRoster !== undefined) payload.max_roster = maxRoster;
-  await window.supabaseClient.from('teams').update(payload).eq('pin', pin);
+  const { error } = await window.supabaseClient.rpc('commish_update_team', {
+    p_token: getSessionToken() || '',
+    p_pin: pin,
+    p_fields: payload
+  });
+  if (error) throw error;
   if (data.users[pin]) {
     data.users[pin].roster = roster;
     if (maxRoster !== undefined) data.users[pin].maxRoster = maxRoster;
@@ -1713,7 +1732,10 @@ async function addMasterWrestler(name) {
 }
 
 async function setWaiverDeadline(iso) {
-  await window.supabaseClient.from('settings').upsert({ key: 'waiver_deadline', value: iso });
+  await window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [{ key: 'waiver_deadline', value: iso }]
+  });
   data.waiverDeadline = iso;
 }
 
@@ -1898,9 +1920,11 @@ async function saveTeamName(pin, teamName) {
       return { ok: false, error: 'duplicate' };
     }
   }
-  const { error } = await window.supabaseClient.from('teams').update({
-    team_name: teamName || null
-  }).eq('pin', pin);
+  const { error } = await window.supabaseClient.rpc('save_team_name', {
+    p_token: getSessionToken() || '',
+    p_pin: pin,
+    p_team_name: teamName || null
+  });
   if (error) {
     alert('Could not save team name: ' + error.message + '\nRun the team_name SQL if needed.');
     return { ok: false, error };
@@ -2027,9 +2051,9 @@ async function saveDivisionSetup() {
     if (msg) { msg.textContent = problem; msg.className = 'text-sm mt-2 text-red-400'; }
     return;
   }
-  const { error } = await window.supabaseClient.from('settings').upsert({
-    key: 'division_setup',
-    value: JSON.stringify(setup)
+  const { error } = await window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [{ key: 'division_setup', value: JSON.stringify(setup) }]
   });
   if (error) {
     if (msg) { msg.textContent = 'Could not save: ' + error.message; msg.className = 'text-sm mt-2 text-red-400'; }
@@ -2039,7 +2063,11 @@ async function saveDivisionSetup() {
   if (count === 1) {
     for (const [pin, u] of Object.entries(data.users || {})) {
       if (!u || u.readOnly || pin === 'doublej' || !u.division) continue;
-      const { error: tErr } = await window.supabaseClient.from('teams').update({ division: setup.names[0].slug }).eq('pin', pin);
+      const { error: tErr } = await window.supabaseClient.rpc('commish_update_team', {
+        p_token: getSessionToken() || '',
+        p_pin: pin,
+        p_fields: { division: setup.names[0].slug }
+      });
       if (!tErr) u.division = setup.names[0].slug;
     }
   }
@@ -2791,9 +2819,9 @@ function drawWheel() {
 let lastPlayedWheelId = null;
 
 function publishWheelSpin(payload) {
-  return window.supabaseClient.from('settings').upsert({
-    key: 'wheel_live_spin',
-    value: JSON.stringify(payload)
+  return window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [{ key: 'wheel_live_spin', value: JSON.stringify(payload) }]
   });
 }
 
@@ -4234,7 +4262,11 @@ function lastPlacePin(division) {
 async function addTeamPoints(pin, delta) {
   const cur = data.points[pin] || 0;
   const next = cur + delta;
-  await window.supabaseClient.from('teams').update({ points: next, last_delta: delta }).eq('pin', pin);
+  await window.supabaseClient.rpc('commish_update_team', {
+    p_token: getSessionToken() || '',
+    p_pin: pin,
+    p_fields: { points: next, last_delta: delta }
+  });
   data.points[pin] = next;
   if (data.users[pin]) data.users[pin].lastDelta = delta;
 }
@@ -4250,7 +4282,11 @@ async function applyWheelSegment(pin, result) {
   if (result.effect === 'roster9') {
     // +1 spot on top of the season's roster size (8 + 1 = 9 until a season sets another size)
     const bonus = getSeasonRosterSpots() + 1;
-    const { error } = await window.supabaseClient.from('teams').update({ max_roster: bonus }).eq('pin', pin);
+    const { error } = await window.supabaseClient.rpc('commish_update_team', {
+      p_token: getSessionToken() || '',
+      p_pin: pin,
+      p_fields: { max_roster: bonus }
+    });
     if (error) throw new Error('Could not set roster size to ' + bonus + ': ' + (error.message || error));
     u.maxRoster = bonus;
     return (u.name || pin) + ' roster size set to ' + bonus + '. Commissioner can add the extra name under Edit Team Rosters.';
@@ -4356,8 +4392,8 @@ async function activateForeignObject() {
       a.push(take);
       const b = (data.users[target].roster || []).filter(w => w !== take);
       b.push(give);
-      await sb.from('teams').update({ roster: a }).eq('pin', pin);
-      await sb.from('teams').update({ roster: b }).eq('pin', target);
+      await sb.rpc('commish_update_team', { p_token: getSessionToken() || '', p_pin: pin, p_fields: { roster: a } });
+      await sb.rpc('commish_update_team', { p_token: getSessionToken() || '', p_pin: target, p_fields: { roster: b } });
       data.users[pin].roster = a;
       data.users[target].roster = b;
       foLog('Forced trade: ' + name + ' got ' + take + ', sent ' + give);
@@ -4368,16 +4404,16 @@ async function activateForeignObject() {
       if (!confirm(name + ' drops ' + drop + ' for ' + add + ' now?')) return;
       const roster = (data.users[pin].roster || []).filter(w => w !== drop);
       roster.push(add);
-      await sb.from('teams').update({ roster }).eq('pin', pin);
+      await sb.rpc('commish_update_team', { p_token: getSessionToken() || '', p_pin: pin, p_fields: { roster } });
       data.users[pin].roster = roster;
       foLog('Waiver In The Bank: ' + name + ' +' + add + ' / -' + drop);
     } else if (type === 'ppv_week') {
       if (!confirm('Next show ' + name + ' scores at PPV rates?')) return;
-      await sb.from('settings').upsert({ key: 'ppv_week_pin', value: pin });
+      await sb.rpc('commish_upsert_settings', { p_token: getSessionToken() || '', p_rows: [{ key: 'ppv_week_pin', value: pin }] });
       foLog('PPV Week armed for ' + name);
     } else if (type === 'waiver_disrupter') {
       if (!confirm('Arm Waiver Disrupter for ' + name + ' on the next waiver run?')) return;
-      await sb.from('settings').upsert({ key: 'waiver_disrupter_pin', value: pin });
+      await sb.rpc('commish_upsert_settings', { p_token: getSessionToken() || '', p_rows: [{ key: 'waiver_disrupter_pin', value: pin }] });
       foLog('Waiver Disrupter armed for ' + name);
     } else {
       return alert('Unknown FO');
@@ -4804,14 +4840,18 @@ async function randomizeDivisions() {
   try {
     for (const b of buckets) {
       for (const pin of b.pins) {
-        const { error } = await window.supabaseClient.from('teams').update({ division: b.slug }).eq('pin', pin);
+        const { error } = await window.supabaseClient.rpc('commish_update_team', {
+          p_token: getSessionToken() || '',
+          p_pin: pin,
+          p_fields: { division: b.slug }
+        });
         if (error) throw error;
         if (data.users[pin]) data.users[pin].division = b.slug;
       }
     }
-    await window.supabaseClient.from('settings').upsert({
-      key: 'division_names',
-      value: JSON.stringify(buckets.map(b => ({ slug: b.slug, name: b.name })))
+    await window.supabaseClient.rpc('commish_upsert_settings', {
+      p_token: getSessionToken() || '',
+      p_rows: [{ key: 'division_names', value: JSON.stringify(buckets.map(b => ({ slug: b.slug, name: b.name }))) }]
     });
     if (msg) { msg.textContent = 'Divisions saved.'; msg.className = 'text-sm text-emerald-400'; }
     renderStandings();
@@ -4857,9 +4897,8 @@ async function heartbeatDraftPresence() {
   if (!currentUser || !window.supabaseClient) return;
   if (isReadOnlyViewer() || !isInDraftRoom()) return;
   try {
-    await window.supabaseClient.from('settings').upsert({
-      key: 'draft_present_' + currentUser,
-      value: new Date().toISOString()
+    await window.supabaseClient.rpc('draft_presence_heartbeat', {
+      p_token: getSessionToken() || ''
     });
   } catch (_) {}
 }
@@ -5011,10 +5050,11 @@ async function saveDraftFightUrl() {
     return;
   }
   try {
-    await window.supabaseClient.from('settings').upsert({
-      key: draftFightStorageKey(div),
-      value: url || ''
+    const { error: dfErr } = await window.supabaseClient.rpc('commish_upsert_settings', {
+      p_token: getSessionToken() || '',
+      p_rows: [{ key: draftFightStorageKey(div), value: url || '' }]
     });
+    if (dfErr) throw dfErr;
     applyDraftFightFrame(url || 'https://www.draftfight.com/create-battle');
     if (msg) { msg.textContent = url ? 'Saved — everyone in this division will see this fight.' : 'Cleared — default create-battle page.'; msg.className = 'text-xs mt-1 text-emerald-400'; }
   } catch (e) {
@@ -5143,7 +5183,7 @@ async function lockDraftFightOrder() {
   // Keep the replay link with the result if one was pasted
   const url = (document.getElementById('draft-fight-url')?.value || '').trim();
   if (url && /^https:\/\/(www\.)?draftfight\.com\//i.test(url)) {
-    try { await window.supabaseClient.from('settings').upsert({ key: draftFightStorageKey(div), value: url }); } catch (_) {}
+    try { await window.supabaseClient.rpc('commish_upsert_settings', { p_token: getSessionToken() || '', p_rows: [{ key: draftFightStorageKey(div), value: url }] }); } catch (_) {}
   }
   alert(`${div.toUpperCase()} draft order locked.`);
   renderDraft();
@@ -5779,7 +5819,10 @@ async function saveWrestlerAliases(pairs) { // pairs = [{alias, canonical}]
   let raw = {};
   try { raw = row && row.value ? JSON.parse(row.value) : {}; } catch (e) { raw = {}; }
   pairs.forEach(p => { raw[String(p.alias).trim()] = p.canonical; });
-  const { error } = await window.supabaseClient.from('settings').upsert({ key: 'wrestler_aliases', value: JSON.stringify(raw) });
+  const { error } = await window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [{ key: 'wrestler_aliases', value: JSON.stringify(raw) }]
+  });
   if (error) return { ok: false, error: error.message };
   await loadWrestlerAliases();
   return { ok: true };
@@ -6409,7 +6452,11 @@ async function setRosterSize() {
     if (msg) { msg.textContent = 'Roster size must be 1–12'; msg.className = 'text-sm mt-2 text-red-400'; }
     return;
   }
-  const { error } = await window.supabaseClient.from('teams').update({ max_roster: max }).eq('pin', pin);
+  const { error } = await window.supabaseClient.rpc('commish_update_team', {
+    p_token: getSessionToken() || '',
+    p_pin: pin,
+    p_fields: { max_roster: max }
+  });
   if (error) {
     if (msg) { msg.textContent = 'Could not set size: ' + error.message; msg.className = 'text-sm mt-2 text-red-400'; }
     return;
@@ -6488,9 +6535,9 @@ function renderFantasyChampSelect() {
 async function saveFantasyChampion() {
   const pin = document.getElementById('fantasy-champ-select')?.value || '';
   const msg = document.getElementById('fantasy-champ-msg');
-  await window.supabaseClient.from('settings').upsert({
-    key: 'fantasy_champion',
-    value: pin
+  await window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [{ key: 'fantasy_champion', value: pin }]
   });
   data.fantasyChampion = pin || null;
   if (msg) {
@@ -6648,7 +6695,10 @@ async function saveSeasonName() {
   const msg = document.getElementById('season-name-msg');
   const name = cleanSeasonName(inp?.value);
   if (!name) return alert('Enter a season name (for example "' + DEFAULT_SEASON_NAME + '").');
-  const { error } = await window.supabaseClient.from('settings').upsert({ key: 'season_name', value: name });
+  const { error } = await window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [{ key: 'season_name', value: name }]
+  });
   if (error) { if (msg) { msg.textContent = 'Could not save: ' + error.message; msg.className = 'text-sm mt-2 text-red-400'; } return; }
   data.seasonName = name;
   if (inp) { inp.value = name; delete inp.dataset.dirty; }
@@ -6729,7 +6779,10 @@ async function savePastChampionsFromEditor() {
   const before = getPastChampions();
   const removed = before.filter(b => !res.list.some(c => c.season === b.season));
   if (removed.length && !confirm('Remove ' + removed.map(c => pastChampionLabel(c) + ' (' + c.name + ')').join(', ') + ' from Past Champions?')) return;
-  const { error } = await window.supabaseClient.from('settings').upsert({ key: 'past_champions', value: JSON.stringify(res.list) });
+  const { error } = await window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [{ key: 'past_champions', value: JSON.stringify(res.list) }]
+  });
   if (error) { if (msg) { msg.textContent = 'Could not save: ' + error.message; msg.className = 'text-sm mt-2 text-red-400'; } return; }
   data.pastChampions = res.list;
   renderPastChampionsEditor(true);
@@ -7263,24 +7316,24 @@ async function savePendingShowDraft(draft) {
     playerBonuses: draft.playerBonuses,
     savedAt: new Date().toISOString()
   };
-  await window.supabaseClient.from('settings').upsert({
-    key: 'pending_show_import',
-    value: JSON.stringify(payload)
+  await window.supabaseClient.rpc('commish_upsert_settings', {
+    p_token: getSessionToken() || '',
+    p_rows: [{ key: 'pending_show_import', value: JSON.stringify(payload) }]
   });
 }
 
 async function clearPendingShowDraft() {
   if (!window.supabaseClient) return;
   try {
-    await window.supabaseClient.from('settings').delete().eq('key', 'pending_show_import');
-  } catch (e) {}
-  try {
-    await window.supabaseClient.from('settings').upsert({ key: 'pending_show_import', value: '' });
-  } catch (e) {}
-  try {
     const meta = currentShowImport && currentShowImport.meta;
     const stamp = (meta && (meta.showDate || '') + '|' + (meta.showLabel || '')) || new Date().toISOString().slice(0,10);
-    await window.supabaseClient.from('settings').upsert({ key: 'dismissed_show_import', value: stamp });
+    await window.supabaseClient.rpc('commish_upsert_settings', {
+      p_token: getSessionToken() || '',
+      p_rows: [
+        { key: 'pending_show_import', value: '' },
+        { key: 'dismissed_show_import', value: stamp }
+      ]
+    });
   } catch (e) {}
 }
 
@@ -7705,7 +7758,7 @@ async function approveShowImport() {
     }
 
     for (const s of scored) {
-      await sb.from('teams').update({ points: s.newTotal, last_delta: s.delta }).eq('pin', s.pin);
+      await sb.rpc('commish_update_team', { p_token: getSessionToken() || '', p_pin: s.pin, p_fields: { points: s.newTotal, last_delta: s.delta } });
       data.points[s.pin] = s.newTotal;
       if (data.users[s.pin]) data.users[s.pin].lastDelta = s.delta;
     }

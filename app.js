@@ -1090,22 +1090,17 @@ async function loadCalendarEvents() {
 
 async function addCalendarEvent(ev) {
   if (isReadOnlyViewer()) throw new Error('View only');
-  const row = {
-    name: (ev.name || '').trim(),
-    event_type: normalizeEventType(ev.event_type || 'other'),
-    frequency: 'once',
-    event_date: ev.event_date || null,
-    notes: ev.notes || null
-  };
-  // Only include day_of_week if column expects it and we have a value
-  if (ev.day_of_week != null && ev.day_of_week !== '' && !Number.isNaN(Number(ev.day_of_week))) {
-    row.day_of_week = Number(ev.day_of_week);
-  }
-  const { data: inserted, error } = await window.supabaseClient
-    .from('calendar_events')
-    .insert(row)
-    .select('*')
-    .single();
+  const dayOfWeek = (ev.day_of_week != null && ev.day_of_week !== '' && !Number.isNaN(Number(ev.day_of_week)))
+    ? Number(ev.day_of_week)
+    : null;
+  const { data: inserted, error } = await window.supabaseClient.rpc('add_calendar_event', {
+    p_token: getSessionToken() || '',
+    p_name: (ev.name || '').trim(),
+    p_event_type: normalizeEventType(ev.event_type || 'other'),
+    p_event_date: ev.event_date || null,
+    p_notes: ev.notes || null,
+    p_day_of_week: dayOfWeek
+  });
   if (error) throw error;
   if (inserted) {
     data.calendarEvents = data.calendarEvents || [];
@@ -1118,20 +1113,14 @@ async function addCalendarEvent(ev) {
 async function updateCalendarEvent(id, ev) {
   if (isReadOnlyViewer()) throw new Error('View only');
   if (!id) throw new Error('Missing event id');
-  const row = {
-    name: (ev.name || '').trim(),
-    event_type: normalizeEventType(ev.event_type || 'other'),
-    frequency: 'once',
-    event_date: ev.event_date || null,
-    notes: ev.notes || null,
-    day_of_week: null
-  };
-  const { data: updated, error } = await window.supabaseClient
-    .from('calendar_events')
-    .update(row)
-    .eq('id', id)
-    .select('*')
-    .maybeSingle();
+  const { data: updated, error } = await window.supabaseClient.rpc('update_calendar_event', {
+    p_token: getSessionToken() || '',
+    p_id: id,
+    p_name: (ev.name || '').trim(),
+    p_event_type: normalizeEventType(ev.event_type || 'other'),
+    p_event_date: ev.event_date || null,
+    p_notes: ev.notes || null
+  });
   if (error) throw error;
   if (!updated) throw new Error('Update failed — event not found. Clear the form and Add as new.');
   const i = (data.calendarEvents || []).findIndex(e => String(e.id) === String(id));
@@ -1141,7 +1130,11 @@ async function updateCalendarEvent(id, ev) {
 
 async function deleteCalendarEvent(id) {
   if (isReadOnlyViewer()) return;
-  await window.supabaseClient.from('calendar_events').delete().eq('id', id);
+  const { error } = await window.supabaseClient.rpc('delete_calendar_event', {
+    p_token: getSessionToken() || '',
+    p_id: id
+  });
+  if (error) throw error;
   data.calendarEvents = (data.calendarEvents || []).filter(e => e.id !== id);
 }
 
@@ -1564,11 +1557,10 @@ function isOnTradeBlock(pin, wrestler) {
 
 async function saveTradeBlock(pin, wrestlers) {
   if (isReadOnlyViewer()) throw new Error('View only');
-  const { error } = await window.supabaseClient.from('trade_blocks').upsert({
-    pin,
-    wrestlers: wrestlers || [],
-    updated_at: new Date().toISOString()
-  }, { onConflict: 'pin' });
+  const { error } = await window.supabaseClient.rpc('save_trade_block', {
+    p_token: getSessionToken() || '',
+    p_wrestlers: wrestlers || []
+  });
   if (error) throw error;
   data.tradeBlocks = data.tradeBlocks || {};
   data.tradeBlocks[pin] = wrestlers || [];
@@ -2927,11 +2919,12 @@ function publishWheelSpin(payload) {
 async function broadcastWheelResult(region, label) {
   const msg = 'WHEEL OF BOOM — ' + String(region || '').replace(/_/g, ' ').toUpperCase() + '\nResult: ' + String(label || '').replace(/\n/g, ' ');
   try {
-    await window.supabaseClient.from('broadcasts').insert({
-      from_pin: currentUser || 'system',
-      target: 'all',
-      message: msg
+    const { error } = await window.supabaseClient.rpc('commish_send_broadcast', {
+      p_token: getSessionToken() || '',
+      p_target: 'all',
+      p_message: msg
     });
+    if (error) console.warn('wheel broadcast', error);
   } catch (e) {
     console.warn('wheel broadcast', e);
   }
@@ -3641,11 +3634,12 @@ async function proposeTrade(toPin, offering, requesting) {
 async function notifyTradeUpdate(toPin, message) {
   if (!toPin || !message) return;
   try {
-    await window.supabaseClient.from('broadcasts').insert({
-      from_pin: currentUser || 'system',
-      target: toPin,
-      message: message
+    const { error } = await window.supabaseClient.rpc('send_team_notification', {
+      p_token: getSessionToken() || '',
+      p_target: toPin,
+      p_message: message
     });
+    if (error) console.error('Trade notify error:', error);
   } catch (e) {
     console.error('Trade notify error:', e);
   }
@@ -4167,13 +4161,15 @@ async function saveChampions() {
   const inputs = document.querySelectorAll('.champion-input');
   const msg = document.getElementById('champions-msg');
   try {
-    for (const input of inputs) {
-      const title = input.dataset.title;
-      const wrestler = input.value.trim();
-      await window.supabaseClient.from('champions')
-        .update({ wrestler, updated_at: new Date().toISOString() })
-        .eq('title', title);
-    }
+    const updates = Array.from(inputs).map(input => ({
+      title: input.dataset.title,
+      wrestler: input.value.trim()
+    }));
+    const { error } = await window.supabaseClient.rpc('save_champions', {
+      p_token: getSessionToken() || '',
+      p_updates: updates
+    });
+    if (error) throw error;
     await loadChampions();
   await loadWrestlerPoints();
   await loadPortraits();
@@ -4866,10 +4862,9 @@ async function saveAutopickList() {
   if (guardReadOnly('save a target list')) return;
   const text = document.getElementById('autopick-list')?.value || '';
   const ranked = text.split('\n').map(l => l.trim()).filter(Boolean);
-  const { error } = await window.supabaseClient.from('draft_autopicks').upsert({
-    pin: currentUser,
-    ranked,
-    updated_at: new Date().toISOString()
+  const { error } = await window.supabaseClient.rpc('save_draft_autopicks', {
+    p_token: getSessionToken() || '',
+    p_ranked: ranked
   });
   const msg = document.getElementById('autopick-msg');
   if (error) {
@@ -6169,13 +6164,11 @@ async function ackCurrentAlert() {
   const ids = bulk
     ? (pendingBroadcasts || []).filter(b => /SHOW RESULTS|SCRAPE|WAIVER WIRE AUTO-RUN/i.test(String(b.message || ''))).map(b => b.id)
     : [currentAlertId];
-  for (const id of ids) {
-    await window.supabaseClient.from('broadcast_acks').upsert({
-      broadcast_id: id,
-      pin: currentUser,
-      acked_at: new Date().toISOString()
-    });
-  }
+  const { error } = await window.supabaseClient.rpc('ack_broadcasts', {
+    p_token: getSessionToken() || '',
+    p_broadcast_ids: ids
+  });
+  if (error) console.warn('ack_broadcasts', error);
   pendingBroadcasts = pendingBroadcasts.filter(b => !ids.includes(b.id));
   currentAlertId = null;
   showNextAlert();
@@ -6190,10 +6183,10 @@ async function sendBroadcast() {
     return;
   }
 
-  const { error } = await window.supabaseClient.from('broadcasts').insert({
-    from_pin: currentUser,
-    target,
-    message
+  const { error } = await window.supabaseClient.rpc('commish_send_broadcast', {
+    p_token: getSessionToken() || '',
+    p_target: target,
+    p_message: message
   });
 
   if (error) {

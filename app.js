@@ -408,11 +408,11 @@ function findRosterNameForBasename(base) {
 }
 
 async function savePortraitToDb(name, dataUrl) {
-  const { error } = await window.supabaseClient.from('wrestler_portraits').upsert({
-    name,
-    image_url: dataUrl,
-    updated_at: new Date().toISOString()
-  }, { onConflict: 'name' });
+  const { error } = await window.supabaseClient.rpc('commish_save_portrait', {
+    p_token: getSessionToken() || '',
+    p_name: name,
+    p_image_url: dataUrl
+  });
   if (!error) {
     data.portraits[name.toLowerCase().trim()] = dataUrl;
   }
@@ -704,15 +704,12 @@ function isDivisionCheckError(err) {
 
 /** Make sure a drafts row can exist for every division (also tells us if the DB allows the slug) */
 async function ensureDivisionsAllowed(slugs) {
-  const { data: rows, error } = await window.supabaseClient.from('drafts').select('division');
-  if (error) return 'Could not check divisions: ' + error.message;
-  const have = new Set((rows || []).map(r => r.division));
-  for (const slug of slugs) {
-    if (have.has(slug)) continue;
-    const { error: insErr } = await window.supabaseClient.from('drafts').insert({ division: slug, status: 'idle' });
-    if (insErr && isDivisionCheckError(insErr)) return DIVISION_MIGRATION_MSG;
-    if (insErr && insErr.code !== '23505') return 'Could not set up division ' + slug + ': ' + insErr.message;
-  }
+  const { error: insErr } = await window.supabaseClient.rpc('commish_ensure_divisions', {
+    p_token: getSessionToken() || '',
+    p_slugs: slugs || []
+  });
+  if (insErr && isDivisionCheckError(insErr)) return DIVISION_MIGRATION_MSG;
+  if (insErr) return 'Could not set up divisions: ' + insErr.message;
   return null;
 }
 
@@ -753,16 +750,13 @@ async function draftBlocksLineupChange() {
 
 async function archiveWrestlerPointsForNewSeason() {
   const sb = window.supabaseClient;
-  const { data: rows, error } = await sb.from('wrestler_points').select('name, points');
-  if (error) return { error: error.message };
-  if (!(rows || []).some(r => Number(r.points))) return { skipped: true };
-  const now = new Date().toISOString();
-  const upd = rows.map(r => ({ name: r.name, prior_points: Number(r.points) || 0, points: 0, updated_at: now }));
-  const { error: uErr } = await sb.from('wrestler_points').upsert(upd, { onConflict: 'name' });
-  if (uErr) return { error: uErr.message + (String(uErr.message).includes('prior_points') ? ' (apply the prior_points migration first)' : '') };
-  data.priorPoints = {}; data.wrestlerPoints = {};
-  upd.forEach(r => { const k = r.name.toLowerCase().trim(); data.priorPoints[k] = r.prior_points; data.wrestlerPoints[k] = 0; });
-  return { ok: true, saved: upd.length };
+  const { data: res, error: uErr } = await sb.rpc('commish_archive_wrestler_points', {
+    p_token: getSessionToken() || ''
+  });
+  if (uErr) return { error: uErr.message };
+  if (res && res.skipped) return { skipped: true };
+  await loadWrestlerPoints();
+  return { ok: true, saved: (res && res.saved) || 0 };
 }
 
 async function startNewSeason() {
@@ -930,14 +924,7 @@ async function startNewSeason() {
   await step('waiver deadline', sb.from('settings').delete().in('key', ['waiver_deadline', 'last_processed_deadline']));
 
   // Clear finished/stale drafts, but never one that is running (conditional on status)
-  const { data: drafts } = await sb.from('drafts').select('division, status, current_pick');
-  for (const d of drafts || []) {
-    const { data: reset } = await sb.from('drafts').update({
-      status: 'idle', order_pins: [], order_locked: false, current_pick: 0,
-      started_at: null, scheduled_at: null, updated_at: new Date().toISOString()
-    }).eq('division', d.division).or('status.is.null,status.in.(idle,complete)').select('division');
-    if (reset && reset.length) await sb.from('draft_picks').delete().eq('division', d.division);
-  }
+  await step('drafts & picks', sb.rpc('commish_reset_season_drafts', { p_token: getSessionToken() || '' }));
   await loadAllData();
   renderCommissioner();
   try { renderStandings(); } catch (e) {}
@@ -1352,19 +1339,12 @@ async function renameWrestlerEverywhere(fromName, toName) {
   const sb = window.supabaseClient;
   const fromLower = fromName.toLowerCase();
 
-  // master_roster: delete old, insert new
-  await sb.from('master_roster').delete().ilike('name', fromName);
-  // also try exact
-  const { data: masterRows } = await sb.from('master_roster').select('name');
-  for (const r of masterRows || []) {
-    if (r.name.toLowerCase() === fromLower) {
-      await sb.from('master_roster').delete().eq('name', r.name);
-    }
-  }
-  const exists = (masterRows || []).some(r => r.name.toLowerCase() === toName.toLowerCase());
-  if (!exists) {
-    await sb.from('master_roster').insert({ name: toName });
-  }
+  // master_roster, wrestler_points, wrestler_portraits, draft_picks (atomic commish RPC)
+  await sb.rpc('commish_rename_wrestler_stage3', {
+    p_token: getSessionToken() || '',
+    p_from_name: fromName,
+    p_to_name: toName
+  });
 
   // teams rosters
   const { data: teams } = await sb.from('teams').select('pin, roster');
@@ -1383,45 +1363,6 @@ async function renameWrestlerEverywhere(fromName, toName) {
       if (data.users[t.pin]) data.users[t.pin].roster = next;
     }
   }
-
-  // wrestler_points
-  const { data: pts } = await sb.from('wrestler_points').select('name, points, prior_points');
-  let fromPts = null;
-  for (const r of pts || []) {
-    if (r.name.toLowerCase() === fromLower) fromPts = r;
-  }
-  if (fromPts) {
-    const toExists = (pts || []).find(r => r.name.toLowerCase() === toName.toLowerCase());
-    if (toExists) {
-      // merge points into target, delete old
-      const merged = Math.max(Number(toExists.points) || 0, Number(fromPts.points) || 0);
-      await sb.from('wrestler_points').update({ points: merged }).eq('name', toExists.name);
-      await sb.from('wrestler_points').delete().eq('name', fromPts.name);
-    } else {
-      await sb.from('wrestler_points').update({ name: toName }).eq('name', fromPts.name);
-    }
-  }
-
-  // portraits
-  try {
-    const { data: ports } = await sb.from('wrestler_portraits').select('name, image_url');
-    for (const r of ports || []) {
-      if (r.name.toLowerCase() === fromLower) {
-        await sb.from('wrestler_portraits').delete().eq('name', r.name);
-        await sb.from('wrestler_portraits').upsert({ name: toName, image_url: r.image_url });
-      }
-    }
-  } catch (e) {}
-
-  // draft picks
-  try {
-    const { data: picks } = await sb.from('draft_picks').select('id, wrestler');
-    for (const p of picks || []) {
-      if ((p.wrestler || '').toLowerCase() === fromLower) {
-        await sb.from('draft_picks').update({ wrestler: toName }).eq('id', p.id);
-      }
-    }
-  } catch (e) {}
 
   // claims ranked lists
   try {
@@ -1452,11 +1393,11 @@ async function deleteWrestlerEverywhere(name) {
   const sb = window.supabaseClient;
   const lower = name.toLowerCase();
 
-  // master
-  const { data: masterRows } = await sb.from('master_roster').select('name');
-  for (const r of masterRows || []) {
-    if (r.name.toLowerCase() === lower) await sb.from('master_roster').delete().eq('name', r.name);
-  }
+  // master_roster, wrestler_points, wrestler_portraits (atomic commish RPC)
+  await sb.rpc('commish_delete_wrestler_stage3', {
+    p_token: getSessionToken() || '',
+    p_name: name
+  });
 
   // teams
   const { data: teams } = await sb.from('teams').select('pin, roster');
@@ -1468,20 +1409,6 @@ async function deleteWrestlerEverywhere(name) {
       if (data.users[t.pin]) data.users[t.pin].roster = next;
     }
   }
-
-  // points
-  const { data: pts } = await sb.from('wrestler_points').select('name');
-  for (const r of pts || []) {
-    if (r.name.toLowerCase() === lower) await sb.from('wrestler_points').delete().eq('name', r.name);
-  }
-
-  // portraits
-  try {
-    const { data: ports } = await sb.from('wrestler_portraits').select('name');
-    for (const r of ports || []) {
-      if (r.name.toLowerCase() === lower) await sb.from('wrestler_portraits').delete().eq('name', r.name);
-    }
-  } catch (e) {}
 
   // claims
   try {
@@ -1765,14 +1692,19 @@ async function saveMasterRoster(names) {
     const ok = confirm('This will REPLACE the current ' + existing.length + ' wrestlers with ' + cleaned.length + '. Continue?');
     if (!ok) throw new Error('Cancelled');
   }
-  await window.supabaseClient.from('master_roster').delete().neq('id', 0);
-  const rows = cleaned.map(name => ({ name }));
-  await window.supabaseClient.from('master_roster').insert(rows);
+  const { error } = await window.supabaseClient.rpc('commish_save_master_roster', {
+    p_token: getSessionToken() || '',
+    p_names: cleaned
+  });
+  if (error) throw error;
   data.masterRoster = cleaned;
 }
 
 async function addMasterWrestler(name) {
-  const { error } = await window.supabaseClient.from('master_roster').insert({ name });
+  const { error } = await window.supabaseClient.rpc('commish_add_master_wrestler', {
+    p_token: getSessionToken() || '',
+    p_name: name
+  });
   if (!error) {
     data.masterRoster.push(name);
     data.masterRoster.sort((a,b) => a.localeCompare(b));
@@ -5199,19 +5131,12 @@ async function lockDraftFightOrder() {
     order.map((p, i) => `${i + 1}. ${data.users[p]?.name || p}`).join('\n') +
     `\n\nAfter this NOBODY can change it — including the commissioner — until the draft is completed and reset for next season.`)) return;
 
-  let error = null, saved = false;
-  if (!draft) {
-    ({ error } = await window.supabaseClient.from('drafts').insert({
-      division: div, status: 'idle', order_pins: order, order_locked: true, current_pick: 0, updated_at: new Date().toISOString()
-    }));
-    saved = !error;
-  } else {
-    // Only applies if still not started and not locked (another tab / server job could have beaten us)
-    const res = await window.supabaseClient.from('drafts').update({
-      order_pins: order, order_locked: true, current_pick: 0, updated_at: new Date().toISOString()
-    }).eq('division', div).or('status.is.null,status.eq.idle').not('order_locked', 'is', true).select('division');
-    error = res.error; saved = !error && !!(res.data && res.data.length);
-  }
+  const { data: lockRes, error } = await window.supabaseClient.rpc('commish_lock_draft_order', {
+    p_token: getSessionToken() || '',
+    p_division: div,
+    p_order_pins: order
+  });
+  const saved = !error && !!(lockRes && lockRes.saved);
   if (error) return alert('Could not lock order: ' + error.message);
   if (!saved) { renderDraft(); return alert('Order was not saved — the draft was already locked or started. Board refreshed.'); }
 
@@ -5252,14 +5177,12 @@ async function startDraft(division) {
     }
     if (poolSize < need && !confirm(`Heads up: the draft pool has ${poolSize} wrestlers but ${scope} needs ${need} (${rounds} roster spots per team). The draft will run out before every roster is full.\n\nStart anyway?`)) return;
   } catch (e) { console.warn('pool size check', e); }
-  // Clear old picks
-  await window.supabaseClient.from('draft_picks').delete().eq('division', division);
-  await window.supabaseClient.from('drafts').update({
-    status: 'active',
-    current_pick: 0,
-    started_at: new Date().toISOString(),
-    updated_at: new Date().toISOString()
-  }).eq('division', division);
+  // Clear old picks and mark draft active
+  const { error: startErr } = await window.supabaseClient.rpc('commish_start_draft', {
+    p_token: getSessionToken() || '',
+    p_division: division
+  });
+  if (startErr) return alert('Could not start draft: ' + startErr.message);
   renderDraft();
   tryAbsentAutopicks();
 }
@@ -5270,12 +5193,13 @@ async function setDraftStatus(division, status) {
   // Pause only a running draft; Resume only a paused one. A finished (or not started)
   // draft is never touched, so a stray click can't reopen a completed draft.
   const from = status === 'active' ? 'paused' : 'active';
-  const { data: rows, error } = await window.supabaseClient.from('drafts').update({
-    status,
-    updated_at: new Date().toISOString()
-  }).eq('division', division).eq('status', from).select('division');
+  const { data: stRes, error } = await window.supabaseClient.rpc('commish_set_draft_status', {
+    p_token: getSessionToken() || '',
+    p_division: division,
+    p_status: status
+  });
   if (error) alert('Could not change the draft: ' + error.message);
-  else if (!rows || !rows.length) alert(division.toUpperCase() + ' draft is not ' + (from === 'paused' ? 'paused' : 'running') + ', so there is nothing to ' + (status === 'active' ? 'resume' : 'pause') + '.');
+  else if (!stRes || !stRes.updated) alert(division.toUpperCase() + ' draft is not ' + (from === 'paused' ? 'paused' : 'running') + ', so there is nothing to ' + (status === 'active' ? 'resume' : 'pause') + '.');
   renderDraft();
   if (status === 'active') tryAbsentAutopicks();
 }
@@ -5642,25 +5566,22 @@ async function setDraftSchedule() {
       `Run a new Draft Fight to set the order. Team rosters are NOT changed.`
     )) return;
     // Only reset if it is still not running (another commissioner tab could have started it)
-    const { data: reset, error } = await window.supabaseClient.from('drafts').update({
-      status: 'idle',
-      order_pins: [],
-      order_locked: false,
-      current_pick: 0,
-      started_at: null,
-      scheduled_at: when.toISOString(),
-      updated_at: new Date().toISOString()
-    }).eq('division', div).or('status.is.null,status.in.(idle,complete)').select('division');
-    if (error) return alert('Could not reset draft: ' + error.message);
-    if (!reset || !reset.length) return alert(`${div.toUpperCase()} draft changed state (started?). Nothing was reset — refresh and try again.`);
-    const { error: delErr } = await window.supabaseClient.from('draft_picks').delete().eq('division', div);
-    if (delErr) alert('Draft reset, but old picks could not be deleted: ' + delErr.message + '\n(Start Draft also clears them.)');
-  } else {
-    await window.supabaseClient.from('drafts').upsert({
-      division: div,
-      scheduled_at: when.toISOString(),
-      updated_at: new Date().toISOString()
+    const { data: resetRes, error } = await window.supabaseClient.rpc('commish_set_draft_schedule', {
+      p_token: getSessionToken() || '',
+      p_division: div,
+      p_scheduled_at: when.toISOString(),
+      p_reset: true
     });
+    if (error) return alert('Could not reset draft: ' + error.message);
+    if (!resetRes || !resetRes.reset) return alert(`${div.toUpperCase()} draft changed state (started?). Nothing was reset — refresh and try again.`);
+  } else {
+    const { error } = await window.supabaseClient.rpc('commish_set_draft_schedule', {
+      p_token: getSessionToken() || '',
+      p_division: div,
+      p_scheduled_at: when.toISOString(),
+      p_reset: false
+    });
+    if (error) return alert('Could not schedule draft: ' + error.message);
   }
   const keptOrder = !stale && hasOrder;
   alert(`${div.toUpperCase()} draft scheduled for ${when.toLocaleString()}` +
@@ -5811,7 +5732,10 @@ async function savePriorPointsBulk(updates) {
     });
   } catch (e) {}
 
-  const { error } = await window.supabaseClient.from('wrestler_points').upsert(rows, { onConflict: 'name' });
+  const { error } = await window.supabaseClient.rpc('commish_upsert_wrestler_points', {
+    p_token: getSessionToken() || '',
+    p_rows: rows
+  });
   if (error) {
     // Column may not exist yet
     return { ok: false, error: error.message, saved: 0 };
@@ -5974,7 +5898,10 @@ async function saveWrestlerPointsBulk(updates) {
   const now = new Date().toISOString();
   const rows = want.map(w => ({ name: canon[w.name.toLowerCase()] || w.name, points: w.points, updated_at: now }));
 
-  const { error } = await sb.from('wrestler_points').upsert(rows, { onConflict: 'name' });
+  const { error } = await sb.rpc('commish_upsert_wrestler_points', {
+    p_token: getSessionToken() || '',
+    p_rows: rows
+  });
   if (error) console.error('Bulk wrestler points error:', error);
 
   // Verify: re-read and compare every row we meant to save.
@@ -7749,19 +7676,16 @@ async function approveShowImport() {
     currentShowImport.pointsMap = remapped;
     if (msg) msg.textContent = 'Applying scores\u2026';
 
-    // 1) wrestler_points upsert add
-    for (const [name, p] of Object.entries(currentShowImport.pointsMap)) {
-      if (!p.total) continue;
-      const esc = String(name).trim().replace(/[\\%_]/g, m => '\\' + m);
-      const { data: found, error: fErr } = await sb.from('wrestler_points').select('name, points, updated_at').ilike('name', esc).order('updated_at', { ascending: false, nullsFirst: false }).limit(1);
-      if (fErr) throw new Error('Could not read points for ' + name + ': ' + fErr.message);
-      const existing = (found || [])[0];
-      const prev = existing?.points || 0;
-      const next = prev + p.total;
-      const { error: wErr } = existing
-        ? await sb.from('wrestler_points').update({ points: next, updated_at: new Date().toISOString() }).eq('name', existing.name)
-        : await sb.from('wrestler_points').insert({ name: String(name).trim(), points: next, updated_at: new Date().toISOString() });
-      if (wErr) throw new Error('Could not save points for ' + name + ': ' + wErr.message);
+    // 1) wrestler_points upsert add (atomic commish RPC)
+    const ptDeltas = Object.entries(currentShowImport.pointsMap)
+      .filter(([, p]) => !!p.total)
+      .map(([name, p]) => ({ name: String(name).trim(), delta: p.total }));
+    if (ptDeltas.length) {
+      const { error: wErr } = await sb.rpc('commish_upsert_wrestler_points', {
+        p_token: getSessionToken() || '',
+        p_rows: ptDeltas
+      });
+      if (wErr) throw new Error('Could not save wrestler points: ' + wErr.message);
     }
 
     // 2) team totals: sum points for wrestlers on each roster + player bonuses
@@ -7788,14 +7712,12 @@ async function approveShowImport() {
 
     // 3) optional log
     try {
-      await sb.from('show_imports').insert({
-        show_label: currentShowImport.meta.showLabel,
-        show_date: currentShowImport.meta.showDate || null,
-        source: currentShowImport.meta.source || 'paste',
-        status: 'approved',
-        approved_at: new Date().toISOString(),
-        approved_by: currentUser,
-        raw_json: { matches: currentShowImport.matches, points: currentShowImport.pointsMap, playerBonuses: currentShowImport.playerBonuses }
+      await sb.rpc('commish_log_show_import', {
+        p_token: getSessionToken() || '',
+        p_show_label: currentShowImport.meta.showLabel,
+        p_show_date: currentShowImport.meta.showDate || null,
+        p_source: currentShowImport.meta.source || 'paste',
+        p_raw_json: { matches: currentShowImport.matches, points: currentShowImport.pointsMap, playerBonuses: currentShowImport.playerBonuses }
       });
     } catch (e) {
       console.warn('show_imports log skipped', e);

@@ -922,13 +922,10 @@ async function startNewSeason() {
   // Season-level FO / trade / waiver state. History (fo_history, finished trades,
   // waiver_reports) stays. Autopick lists, trade blocks and the Purge date stay.
   const step = async (label, q) => { const { error: e } = await q; if (e) problems.push(label + ': ' + e.message); };
-  await step('Foreign Objects', sb.from('foreign_objects').delete().gt('id', 0));
+  await step('FO / trades / waiver claims', sb.rpc('commish_reset_season_stage2', { p_token: getSessionToken() || '' }));
   await step('armed FO effects', sb.from('settings').delete().in('key', ['ppv_week_pin', 'waiver_disrupter_pin']));
   await step('Waiver Disrupter flags', sb.from('settings').delete().like('key', 'waiver_disrupter_%'));
   await step('Wheel Of Boom spin', sb.from('settings').delete().eq('key', 'wheel_live_spin'));
-  await step('open trades', sb.from('trades').update({ status: 'cancelled', resolved_at: new Date().toISOString() })
-    .in('status', ['pending', 'accepted_by_player', 'accepted']));
-  await step('waiver claims', sb.from('claims').delete().neq('pin', ''));
   await step('waiver claim drops', sb.from('settings').delete().like('key', 'claim_drops_%'));
   await step('waiver deadline', sb.from('settings').delete().in('key', ['waiver_deadline', 'last_processed_deadline']));
 
@@ -1428,28 +1425,11 @@ async function renameWrestlerEverywhere(fromName, toName) {
 
   // claims ranked lists
   try {
-    const { data: claims } = await sb.from('claims').select('*');
-    for (const c of claims || []) {
-      let ranked = c.ranked || [];
-      let changed = false;
-      ranked = ranked.map(w => {
-        if ((w || '').toLowerCase() === fromLower) { changed = true; return toName; }
-        return w;
-      });
-      let drop = c.drop;
-      if (drop && drop.toLowerCase() === fromLower) { drop = toName; changed = true; }
-      if (changed) await sb.from('claims').update({ ranked, drop }).eq('pin', c.pin);
-      if (Array.isArray(c.pairs)) {
-        let pc = false;
-        const pairs = c.pairs.map(x => {
-          const y = { ...x };
-          if ((y.add || '').toLowerCase() === fromLower) { y.add = toName; pc = true; }
-          if (y.drop && y.drop.toLowerCase() === fromLower) { y.drop = toName; pc = true; }
-          return y;
-        });
-        if (pc) await sb.from('claims').update({ pairs }).eq('pin', c.pin);
-      }
-    }
+    await sb.rpc('commish_rename_wrestler_in_claims', {
+      p_token: getSessionToken() || '',
+      p_from_name: fromName,
+      p_to_name: toName
+    });
   } catch (e) {}
 
   // refresh local master roster
@@ -1505,18 +1485,10 @@ async function deleteWrestlerEverywhere(name) {
 
   // claims
   try {
-    const { data: claims } = await sb.from('claims').select('*');
-    for (const c of claims || []) {
-      let ranked = (c.ranked || []).filter(w => (w || '').toLowerCase() !== lower);
-      let drop = c.drop && c.drop.toLowerCase() === lower ? null : c.drop;
-      if (ranked.length !== (c.ranked || []).length || drop !== c.drop) {
-        await sb.from('claims').update({ ranked, drop }).eq('pin', c.pin);
-      }
-      if (Array.isArray(c.pairs)) {
-        const pairs = c.pairs.filter(x => (x.add || '').toLowerCase() !== lower).map(x => (x.drop && x.drop.toLowerCase() === lower) ? { ...x, drop: null } : x);
-        if (JSON.stringify(pairs) !== JSON.stringify(c.pairs)) await sb.from('claims').update({ pairs }).eq('pin', c.pin);
-      }
-    }
+    await sb.rpc('commish_delete_wrestler_from_claims', {
+      p_token: getSessionToken() || '',
+      p_name: name
+    });
   } catch (e) {}
 
   data.masterRoster = (data.masterRoster || []).filter(w => w.toLowerCase() !== lower);
@@ -1735,52 +1707,29 @@ async function saveTeamRoster(pin, roster, maxRoster) {
 async function saveClaim(pin, ranked, drop = null, drops = null) {
   const dropPrimary = drop || (Array.isArray(drops) && drops[0]) || null;
   const dropsArr = Array.isArray(drops) && drops.length ? drops : (dropPrimary ? [dropPrimary] : []);
-  const submitted_at = new Date().toISOString();
-  const sb = window.supabaseClient;
-
-  // Try full schema (drop + drops columns). Fall back if table was created without them.
-  const attempts = [
-    { pin, ranked, drop: dropPrimary, drops: dropsArr, submitted_at },
-    { pin, ranked, drop: dropPrimary, submitted_at },
-    { pin, ranked, submitted_at }
-  ];
-  let lastErr = null;
-  let saved = false;
-  for (const payload of attempts) {
-    const { error } = await sb.from('claims').upsert(payload, { onConflict: 'pin' });
-    if (!error) { saved = true; break; }
-    lastErr = error;
-    const msg = String(error.message || error.details || error || '').toLowerCase();
-    // only continue fallback on missing-column style errors
-    if (!msg.includes('schema cache') && !msg.includes('column') && !msg.includes('drops') && !msg.includes("'drop'")) {
-      throw error;
-    }
-  }
-  if (!saved) throw lastErr || new Error('Could not save claim');
-
-  // Always persist drops in settings so process works even without claims.drop column
-  try {
-    await sb.from('settings').upsert({
-      key: 'claim_drops_' + pin,
-      value: JSON.stringify({ drop: dropPrimary, drops: dropsArr })
-    });
-  } catch (e) {
-    console.warn('claim drops settings', e);
-  }
-
+  const pairs = (ranked || []).map((w, i) => ({ add: w, drop: dropsArr[i] || dropPrimary || null }));
+  const { data: res, error } = await window.supabaseClient.rpc('save_waiver_claims', {
+    p_token: getSessionToken() || '',
+    p_pairs: pairs
+  });
+  if (error) throw error;
+  if (res && res.ok === false) throw new Error(res.message || 'Could not save claim');
   data.claims[pin] = {
     ranked,
     drop: dropPrimary,
     drops: dropsArr,
-    submittedAt: submitted_at
+    pairs,
+    submittedAt: new Date().toISOString()
   };
 }
 
 async function clearClaim(pin) {
-  await window.supabaseClient.from('claims').delete().eq('pin', pin);
-  try {
-    await window.supabaseClient.from('settings').delete().eq('key', 'claim_drops_' + pin);
-  } catch (_) {}
+  const { data: res, error } = await window.supabaseClient.rpc('save_waiver_claims', {
+    p_token: getSessionToken() || '',
+    p_pairs: []
+  });
+  if (error) throw error;
+  if (res && res.ok === false) throw new Error(res.message || 'Could not clear claim');
   delete data.claims[pin];
 }
 
@@ -3615,12 +3564,11 @@ async function proposeTrade(toPin, offering, requesting) {
     alert('Select at least one wrestler on each side');
     return;
   }
-  const { error } = await window.supabaseClient.from('trades').insert({
-    from_pin: currentUser,
-    to_pin: toPin,
-    offering,
-    requesting,
-    status: 'pending'
+  const { error } = await window.supabaseClient.rpc('propose_trade', {
+    p_token: getSessionToken() || '',
+    p_to_pin: toPin,
+    p_offering: offering,
+    p_requesting: requesting
   });
   if (error) {
     alert('Failed to submit trade: ' + error.message);
@@ -3674,9 +3622,11 @@ async function resolveTrade(tradeId, accept) {
 
       if (fromUser.roster.length > fromUser.maxRoster || toUser.roster.length > toUser.maxRoster) {
         alert('Trade would put a team over roster limit. Vetoed for safety.');
-        await window.supabaseClient.from('trades')
-          .update({ status: 'vetoed', resolved_at: new Date().toISOString() })
-          .eq('id', tradeId);
+        await window.supabaseClient.rpc('resolve_trade', {
+          p_token: getSessionToken() || '',
+          p_trade_id: Number(tradeId),
+          p_action: 'veto'
+        });
         await loadTrades();
         renderLeagueRosters();
         return;
@@ -3685,9 +3635,15 @@ async function resolveTrade(tradeId, accept) {
       await saveTeamRoster(trade.from_pin, fromUser.roster);
       await saveTeamRoster(trade.to_pin, toUser.roster);
 
-      await window.supabaseClient.from('trades')
-        .update({ status: 'accepted', resolved_at: new Date().toISOString() })
-        .eq('id', tradeId);
+      const { error: appErr } = await window.supabaseClient.rpc('resolve_trade', {
+        p_token: getSessionToken() || '',
+        p_trade_id: Number(tradeId),
+        p_action: 'approve'
+      });
+      if (appErr) {
+        alert('Approve did not save: ' + appErr.message);
+        return;
+      }
 
       await loadTrades();
       await loadAllData();
@@ -3703,15 +3659,11 @@ async function resolveTrade(tradeId, accept) {
     }
 
     // Regular player accepting → needs commissioner OK
-    let { error: accErr } = await window.supabaseClient.from('trades')
-      .update({ status: 'accepted_by_player' })
-      .eq('id', tradeId);
-    if (accErr) {
-      const retry = await window.supabaseClient.from('trades')
-        .update({ status: 'accepted' })
-        .eq('id', tradeId);
-      accErr = retry.error;
-    }
+    const { error: accErr } = await window.supabaseClient.rpc('resolve_trade', {
+      p_token: getSessionToken() || '',
+      p_trade_id: Number(tradeId),
+      p_action: 'accept'
+    });
     if (accErr) {
       alert('Accept did not save: ' + accErr.message + '\nTell Devin — the trade is still pending.');
       return;
@@ -3733,10 +3685,16 @@ async function resolveTrade(tradeId, accept) {
   }
 
   // Reject or Veto
-  const newStatus = isCommish ? 'vetoed' : 'rejected';
-  await window.supabaseClient.from('trades')
-    .update({ status: newStatus, resolved_at: new Date().toISOString() })
-    .eq('id', tradeId);
+  const action = isCommish ? 'veto' : 'reject';
+  const { error: rejErr } = await window.supabaseClient.rpc('resolve_trade', {
+    p_token: getSessionToken() || '',
+    p_trade_id: Number(tradeId),
+    p_action: action
+  });
+  if (rejErr) {
+    alert('Could not update trade: ' + rejErr.message);
+    return;
+  }
 
   const fromName = data.users[trade.from_pin]?.name || trade.from_pin;
   const toName = data.users[trade.to_pin]?.name || trade.to_pin;
@@ -3837,16 +3795,11 @@ function showCounterTradeModal(tradeId) {
 async function submitCounterTrade(originalTradeId, originPin, giving, wanting) {
   // Close original as countered, notify, open new offer the other way
   try {
-    await window.supabaseClient.from('trades')
-      .update({ status: 'countered', resolved_at: new Date().toISOString() })
-      .eq('id', originalTradeId);
-
-    const { error } = await window.supabaseClient.from('trades').insert({
-      from_pin: currentUser,
-      to_pin: originPin,
-      offering: giving,
-      requesting: wanting,
-      status: 'pending'
+    const { error } = await window.supabaseClient.rpc('counter_trade', {
+      p_token: getSessionToken() || '',
+      p_original_trade_id: Number(originalTradeId),
+      p_offering: giving,
+      p_requesting: wanting
     });
     if (error) throw error;
 
@@ -4237,24 +4190,16 @@ async function activateWaiverDisrupter() {
   const idx = list.findIndex(fo => fo.id === 'waiver_disrupter');
   if (idx === -1) return alert('You do not hold a Waiver Disrupter');
 
-  // Remove FO from this player
-  const foRow = list[idx];
-  // Delete from DB - find by pin + type
-  await window.supabaseClient.from('foreign_objects')
-    .delete()
-    .eq('pin', pin)
-    .eq('fo_type', 'waiver_disrupter');
+  const { error: wdErr } = await window.supabaseClient.rpc('activate_waiver_disrupter', {
+    p_token: getSessionToken() || ''
+  });
+  if (wdErr) return alert('Could not activate Waiver Disrupter: ' + wdErr.message);
 
   list.splice(idx, 1);
   if (list.length === 0) delete data.foreignObjects[pin];
   else data.foreignObjects[pin] = list;
 
-  // Set a flag in settings so processWaivers knows
   const div = data.users[pin]?.division;
-  await window.supabaseClient.from('settings').upsert({
-    key: 'waiver_disrupter_' + div,
-    value: pin  // who activated it
-  });
 
   alert('Waiver Disrupter activated for the ' + (div || '').toUpperCase() + ' division. Other players will fail their first claim.');
   renderWaiverFOStatus();
@@ -4268,11 +4213,11 @@ async function awardForeignObject() {
   const type = document.getElementById('fo-award-type')?.value;
   if (!pin || !type) return alert('Select a player and a Foreign Object');
 
-  const { error } = await window.supabaseClient.from('foreign_objects').insert({
-    pin,
-    fo_type: type,
-    banked: FO_TYPES[type]?.bankable !== false,
-    awarded_at: new Date().toISOString()
+  const { error } = await window.supabaseClient.rpc('award_foreign_object', {
+    p_token: getSessionToken() || '',
+    p_pin: pin,
+    p_fo_type: type,
+    p_banked: FO_TYPES[type]?.bankable !== false
   });
   if (error) return alert('Error awarding FO: ' + error.message);
 
@@ -4327,10 +4272,11 @@ function fillActivateFOTypes() {
 
 async function removeHeldFO(pin, foType) {
   if (!pin || !foType) return { ok: false, error: 'missing' };
-  const { error } = await window.supabaseClient.from('foreign_objects')
-    .delete()
-    .eq('pin', pin)
-    .eq('fo_type', foType);
+  const { error } = await window.supabaseClient.rpc('remove_held_fo', {
+    p_token: getSessionToken() || '',
+    p_pin: pin,
+    p_fo_type: foType
+  });
   if (error) return { ok: false, error: error.message };
   const list = data.foreignObjects[pin] || [];
   data.foreignObjects[pin] = list.filter(fo => fo.id !== foType);

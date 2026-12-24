@@ -2673,6 +2673,7 @@ function renderScoringTable() {
 }
 
 function renderCommissioner() {
+  updateClearRostersPanel();
   if (typeof loadWaiverSchedule === 'function') { loadWaiverSchedule(); }
   try { fillDivisionSetupForm(); } catch (e) {}
   try { renderSeasonLineup(); } catch (e) { console.warn(e); }
@@ -6790,6 +6791,41 @@ async function savePastChampionsFromEditor() {
   if (msg) { msg.textContent = 'Past Champions saved (' + res.list.length + ' entries).'; msg.className = 'text-sm mt-2 text-emerald-400'; }
 }
 
+// ----- Clear All Rosters (commissioner only) -----
+// Shows the panel only to the commissioner (not the read-only viewer).
+function updateClearRostersPanel() {
+  const panel = document.getElementById('clear-rosters-panel');
+  if (panel) panel.classList.toggle('hidden', !isCommissioner());
+}
+
+async function clearAllRosters() {
+  if (guardReadOnly('clear rosters')) return;
+  if (!isCommissioner()) return alert('Only the commissioner can clear rosters.');
+  const msg = document.getElementById('clear-all-rosters-msg');
+  const setMsg = (t, ok) => { if (msg) { msg.textContent = t; msg.className = 'text-sm mt-2 ' + (ok ? 'text-emerald-400' : 'text-red-400'); } };
+  const sb = window.supabaseClient;
+  const blocked = await draftBlocksLineupChange();
+  if (blocked) { setMsg(blocked, false); return alert(blocked); }
+  // Fresh counts straight from the database so the confirmation is accurate.
+  const { data: teams, error: tErr } = await sb.from('teams').select('pin, roster');
+  if (tErr) { setMsg('Could not read rosters: ' + tErr.message, false); return; }
+  const withRoster = (teams || []).filter(t => Array.isArray(t.roster) && t.roster.length > 0);
+  const wrestlers = withRoster.reduce((n, t) => n + t.roster.length, 0);
+  if (!wrestlers) { setMsg('All rosters are already empty. Nothing to clear.', true); return; }
+  const ok = confirm(
+    `Clear ALL rosters?\n\nThis will remove ${wrestlers} wrestler${wrestlers === 1 ? '' : 's'} from ${withRoster.length} team${withRoster.length === 1 ? '' : 's'}.\n\n` +
+    'Points, PINs, divisions, draft settings and everything else stay the same. This cannot be undone.'
+  );
+  if (!ok) { setMsg('Cancelled. No rosters were changed.', true); return; }
+  const { data: res, error } = await sb.rpc('commish_clear_all_rosters', { p_token: getSessionToken() || '' });
+  if (error) { setMsg('Could not clear rosters: ' + error.message, false); return alert('Could not clear rosters: ' + error.message); }
+  await loadAllData();
+  renderCommissioner();
+  const n = res && res.wrestlers_cleared != null ? res.wrestlers_cleared : wrestlers;
+  const m = res && res.teams_cleared != null ? res.teams_cleared : withRoster.length;
+  setMsg(`Cleared ${n} wrestler${n === 1 ? '' : 's'} from ${m} team${m === 1 ? '' : 's'}. All rosters are now empty.`, true);
+}
+
 // ---- Start New Season: champion of the ending season + next season name ----
 // #1 in the Overall standings, using the same rule as renderStandings(): every team
 // with a division (not the viewer), purged teams below non-purged, then points high
@@ -7274,6 +7310,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('div-setup-count')?.addEventListener('input', renderDivisionSetupNames);
   document.getElementById('div-setup-save')?.addEventListener('click', saveDivisionSetup);
   document.getElementById('start-new-season-btn')?.addEventListener('click', startNewSeason);
+  document.getElementById('clear-all-rosters-btn')?.addEventListener('click', clearAllRosters);
   document.getElementById('nsn-div-count')?.addEventListener('change', renderNewSeasonDivisionForm);
   document.getElementById('nsn-div-count')?.addEventListener('input', renderNewSeasonDivisionForm);
   document.getElementById('season-lineup-save')?.addEventListener('click', saveSeasonLineup);

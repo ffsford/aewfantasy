@@ -22,7 +22,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>AEW Fantasy League  Season 9</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <link rel="stylesheet" href="styles.css?v=20261221-4" />
+  <link rel="stylesheet" href="styles.css?v=20261223-1" />
   <script>
     tailwind.config = {
       theme: {
@@ -520,6 +520,14 @@
           <button type="button" id="start-new-season-btn" class="bg-emerald-600 hover:bg-emerald-500 text-white font-bold px-5 py-2 rounded-lg text-sm">6. Start New Season</button>
         </div>
 
+        <!-- Clear All Rosters (commissioner only; hidden for the read-only viewer) -->
+        <div id="clear-rosters-panel" class="bg-aew-card rounded-xl border border-red-700/60 p-4 mt-6 hidden">
+          <h3 class="font-bold mb-1 text-red-400">Clear All Rosters</h3>
+          <p class="text-xs text-gray-500 mb-3">Removes every wrestler from every team&apos;s roster, for example at the end of a season. Points, PINs, divisions, draft settings and everything else stay the same. Start New Season does not do this on its own. You will be asked to confirm first.</p>
+          <button type="button" id="clear-all-rosters-btn" class="bg-red-700 hover:bg-red-600 text-white font-bold px-5 py-2 rounded-lg text-sm">Clear All Rosters</button>
+          <p id="clear-all-rosters-msg" class="text-sm mt-2"></p>
+        </div>
+
         <div class="bg-aew-card rounded-xl border border-aew-gold/40 p-4 mt-6">
           <h3 class="font-bold mb-1 text-aew-gold">Season Lineup</h3>
           <p class="text-xs text-gray-500 mb-3">Set each team’s division, or <strong class="text-gray-300">Not playing this season</strong> (keeps their PIN; they drop out of standings and the draft). Do this before running the Draft Fight.</p>
@@ -1012,7 +1020,7 @@ Jon Moxley def. Jay White | tournament:additional | fall:Jon Moxley"></textarea>
     const SUPABASE_KEY = "sb_publishable_ska0TITy-id-Wrgqi4TL3Q_QGXWwjHS";
     window.supabaseClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
   </script>
-  <script src="app.js?v=20261221-4"></script>
+  <script src="app.js?v=20261223-1"></script>
 
     
   <!-- WHEEL OF BOOM LIVE / REPLAY -->
